@@ -72,8 +72,48 @@ def validated_pick(state):
     return stop(grounded_reply(state, ""))
 
 
+def weather_only(text):
+    """Identify weather requests that do not require food recommendations."""
+
+    text = (text or "").lower()
+
+    weather_requested = re.search(
+        r"\b(weather|temperature|mausam|baarish|barish|"
+        r"rain|rainy|garmi|sardi|forecast)\b|मौसम|बारिश",
+        text,
+        re.I,
+    )
+
+    if not weather_requested:
+        return False
+
+    no_food = re.search(
+        r"\b(?:do not|don't|dont|never)\s+"
+        r"(?:recommend|suggest|show|find|order)\s+"
+        r"(?:any\s+)?(?:food|dishes|meals|restaurants)\b"
+        r"|\b(?:weather only|only weather|just weather|"
+        r"no food recommendations|no food suggestions)\b",
+        text,
+        re.I,
+    )
+
+    if no_food:
+        return True
+
+    food_requested = re.search(
+        r"\b(food|dishes?|meals?|restaurants?|eat|khana|"
+        r"breakfast|lunch|dinner|snacks?|recommend|"
+        r"suggest|order)\b|खाना|नाश्ता",
+        text,
+        re.I,
+    )
+
+    return not bool(food_requested)
+
 def meal_advice(text):
     """An independent browsing brief can be searched without any item identifier."""
+    if weather_only(text):
+        return False
     return bool(browsing(text)
                 and re.search(r"\b(?:breakfast|lunch|dinner|supper|meals?|food|khana|nashta|snacks?|weather|mausam|rainy|"
                               r"baarish|barish|garmi|sardi|eat|right now|time|evening|morning|tonight|options|"
@@ -299,6 +339,8 @@ CUISINE = re.compile(r"\b(chinese|italian|punjabi|indian|thai|mexican|japanese)\
 
 
 def searchable(text):
+    if weather_only(text):
+        return False
     # A request to justify weather-based picks is still a food search.
     if (meal_advice(text) and re.search(r"\bweather\b", text, re.I)
             and re.search(r"\b(recommend|suggest|find|show)\b", text, re.I)):

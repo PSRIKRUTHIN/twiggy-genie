@@ -18,8 +18,22 @@ from __future__ import annotations
 import asyncio
 import contextvars
 from time import perf_counter
-from backend.agents.planner import (meal_advice, browsing, complete_add, completion_hint, decision, grounded_reply,
-                                    conflict_reason, validated_pick, matches_selection, observation, required_search, searchable, stop)
+from backend.agents.planner import (
+    meal_advice,
+    browsing,
+    complete_add,
+    completion_hint,
+    decision,
+    grounded_reply,
+    conflict_reason,
+    validated_pick,
+    matches_selection,
+    observation,
+    required_search,
+    searchable,
+    stop,
+    weather_only,
+)
 from backend.agents.provider import diagnostic
 from backend.agents.references import follow_up, remember, cart_reply
 from backend.agents.usage import counters, record
@@ -490,6 +504,8 @@ async def intent_understanding_node(state: GenieAgentState) -> Dict[str, Any]:
         intent = "preview"
     elif re.match(r"^(?:yes|confirm|ok)\b.*\b(?:but|change|modify|instead|if)\b", lower):
         intent = "revise"
+    elif weather_only(text):
+        intent = "search"
     elif budget_analysis["ambiguous"]:
         intent = "clarify"
     elif _VAGUE_INTENTS.match(text):
@@ -561,7 +577,7 @@ def make_context_retrieval_node(db: AsyncDatabase):
         # Clear stale pending confirmations immediately on explicit user rejection/cancellation
         pending_conf_id = state.get("pending_confirmation_id")
         prior_pending_conf_id = state.get("prior_pending_confirmation_id")
-        if prior_pending_conf_id and is_explicit_preview_rejection(
+        if not weather_only(state["user_message"]) and prior_pending_conf_id and is_explicit_preview_rejection(
             state.get("user_message") or "",
             trusted_ui_action=state.get("trusted_ui_action"),
         ):
@@ -584,7 +600,7 @@ def make_context_retrieval_node(db: AsyncDatabase):
             notices.append(f"BUDGET_CAP_APPLIED: {exc.message}")
 
         # Persist active request budget onto the user's cart doc so /mcp tools always enforce it
-        if raw_budget is not None and effective_budget is not None and not browsing(state["user_message"]):
+        if raw_budget is not None and effective_budget is not None and not browsing(state["user_message"]) and not weather_only(state["user_message"]):
             try:
                 effective_budget = await set_cart_active_budget(db, user, effective_budget)
             except GuardrailViolationError as exc:
@@ -601,13 +617,21 @@ def make_context_retrieval_node(db: AsyncDatabase):
         )
         effective_budget = cart.get("budget_limit")
         await _emit_live_event("cart", cart)
-        deterministic = (state.get("food_plan") or state.get("needs_clarification")
+        deterministic = (weather_only(state["user_message"]) or state.get("food_plan") or state.get("needs_clarification")
                          or state.get("intent") in {"track", "cancel"})
         memory = {} if deterministic else await build_preference_memory(db, user)
         weather = {}
-        if re.search(r"\b(weather|rain|rainy|temperature|mausam|baarish|barish|garmi|sardi)\b|मौसम|बारिश",
-                     state["user_message"], re.I):
-            city = search_filters(state["user_message"], {}).get("city", user.get("city"))
+
+        if re.search(
+            r"\b(weather|rain|rainy|temperature|mausam|"
+            r"baarish|barish|garmi|sardi|forecast)\b|मौसम|बारिश",
+            state["user_message"],
+            re.I,
+        ):
+            city = search_filters(
+                state["user_message"], {}
+            ).get("city", user.get("city"))
+
             weather = await fetch_weather_context(city)
         if not deterministic or weather:
             weather.setdefault("meal_slot", get_meal_slot())
@@ -712,6 +736,33 @@ def conflict_lookup(state, result, reason):
 
 
 async def tool_selection_node(state: GenieAgentState) -> Dict[str, Any]:
+    text = state.get("user_message", "")
+    if weather_only(text):
+        weather = state.get("weather_context") or {}
+        city = search_filters(text, {}).get("city", state["user"].get("city"))
+        if not weather.get("available"):
+            return stop(f"Live weather for {city} is temporarily unavailable. Please try again shortly.")
+        reply = (
+            f"Current weather in {city}:\n\n"
+            f"Temperature: {weather.get('temperature_c')}°C\n"
+            f"Condition: {weather.get('sky')}\n"
+        )
+        observed = weather.get("observed_at") or ""
+        if observed:
+            reply += f"Weather observed: {observed[11:16]} IST\n"
+        reply += f"Source: {weather.get('source') or 'Not specified'}"
+        return stop(reply)
+
+    requested_city = search_filters(text, {}).get("city")
+    profile_city = state["user"].get("city")
+    if (requested_city and profile_city
+            and requested_city.casefold() != profile_city.casefold()
+            and searchable(text)):
+        return stop(
+            f"You requested food in {requested_city}, but your delivery profile is set to "
+            f"{profile_city}. Please update your profile city to browse local dishes in {requested_city}."
+        )
+
     if state.get("order_preview"):
         return {"pending_tool_calls": [], "assistant_reply": state["order_preview"].get("message", "Please review and confirm.")}
     if state.get("food_plan"):
@@ -1373,6 +1424,9 @@ async def order_management_node(state: GenieAgentState) -> Dict[str, Any]:
 
 async def response_generation_node(state: GenieAgentState) -> Dict[str, Any]:
     reply = (state.get("assistant_reply") or "").strip()
+    if weather_only(state.get("user_message", "")) and reply:
+        return {"assistant_reply": reply, "displayed": remember(state, reply, None),
+                "restaurants_found": []}
     if state.get("inference_failed"):
         reply = "Groq unavailable. " + ("Using basic ordering. " if state.get("food_plan") else "") + reply
     edits = [t for t in state.get("tool_trace", []) if t["tool_name"] in
