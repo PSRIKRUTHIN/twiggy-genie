@@ -1,0 +1,37 @@
+services:
+  - type: web
+    name: twiggy-genie-backend
+    runtime: python
+    plan: free
+    buildCommand: pip install -r backend/requirements.txt
+    startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.10"
+      - key: APP_ENV
+        value: production
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-120b
+      - key: GROQ_WHISPER_MODEL
+        value: whisper-large-v3-turbo
+      - key: MONGODB_URI
+        sync: false
+      - key: MONGODB_DB_NAME
+        value: twiggy_genie
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_ALGORITHM
+        value: HS256
+      - key: ACCESS_TOKEN_EXPIRE_MINUTES
+        value: "1440"
+      - key: FRONTEND_URL
+        sync: false
+      - key: ADDITIONAL_ALLOWED_ORIGINS
+        value: ""
+      - key: MCP_SERVER_URL
+        sync: false
+      - key: ADDITIONAL_ALLOWED_HOSTS
+        sync: false
