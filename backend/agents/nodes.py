@@ -604,13 +604,12 @@ def make_context_retrieval_node(db: AsyncDatabase):
         deterministic = (state.get("food_plan") or state.get("needs_clarification")
                          or state.get("intent") in {"track", "cancel"})
         memory = {} if deterministic else await build_preference_memory(db, user)
-        weather = {} if deterministic or not re.search(
-            r"\b(weather|rain|rainy|temperature|mausam|baarish|barish|garmi|sardi)\b|मौसम|बारिश", state["user_message"], re.I) else await fetch_weather_context(
-            float(user.get("lat", 12.9716)),
-            float(user.get("lng", 77.5946)),
-        )
-
-        if not deterministic:
+        weather = {}
+        if re.search(r"\b(weather|rain|rainy|temperature|mausam|baarish|barish|garmi|sardi)\b|मौसम|बारिश",
+                     state["user_message"], re.I):
+            city = search_filters(state["user_message"], {}).get("city", user.get("city"))
+            weather = await fetch_weather_context(city)
+        if not deterministic or weather:
             weather.setdefault("meal_slot", get_meal_slot())
 
         # Catch dangling references like "make it two" / "double it" when cart & recent dishes are empty

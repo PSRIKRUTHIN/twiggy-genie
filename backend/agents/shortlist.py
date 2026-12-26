@@ -34,7 +34,11 @@ def recommendations(state, plan):
     text = state["user_message"]
     if re.search(r"\b(weather|rainy?|temperature|mausam|barish|baarish|garmi|sardi)\b|मौसम", text, re.I):
         if context.get("available"):
-            intro += f" Local conditions are {context['condition']}."
+            if context.get("temperature_c") is not None and context.get("sky"):
+                intro += (f" {context['city']} · {context['sky']}, {context['temperature_c']:g}°C"
+                          f" at {context['observed_at'][-5:]} IST (Open-Meteo).")
+            else:
+                intro += f" Local conditions are {context['condition']}."
         else:
             intro += " I couldn't verify the weather, so I used your preferences and the time of day."
     if context.get("meal_slot") and re.search(r"\b(now|time|abhi)\b", text, re.I):
@@ -61,4 +65,38 @@ def recommendations(state, plan):
         lines.append(f"| {rest['name']} | {dish['name']} | {dish['rating']}/5 | {dish['spice_level']}/5 "
                      f"| ₹{dish['price']:,.2f} | ₹{fee:,.2f} | ₹{tax:,.2f} | ₹{total:,.2f} | {dish['eta_minutes']} min | "
                      f"{dish['veg_type']}{' · Jain' if dish['jain_friendly'] else ''} |")
+    if context.get("meal_slot") and re.search(r"\b(weather|mausam)\b", text, re.I) and re.search(
+            r"\b(why|explain|kyun)\b", text, re.I):
+        lines.extend(["", "**Why these dishes**", ""])
+        for dish, _ in selected:
+            name = dish["name"]
+            slot = context["meal_slot"].lower()
+            if re.search("soup|curry|dal|khichdi|sambar|noodles", name, re.I):
+                style = "a warm, comforting choice"
+            elif re.search("salad|curd|raita|lassi", name, re.I):
+                style = "a refreshing choice"
+            elif re.search("rice|biryani|thali|paratha|bowl", name, re.I):
+                style = "a filling option"
+            else:
+                style = "a milder option" if dish["spice_level"] <= 2 else "a flavourful option"
+            timing = {
+                "breakfast": "to start the morning",
+                "lunch": "for a midday break",
+                "evening snacks": "to share before dinner",
+                "dinner": "for an evening meal",
+                "late night": "for a late supper",
+            }.get(slot, f"for {slot}")
+            reason = f"{style} {timing} with spice at {dish['spice_level']}/5"
+            if context.get("available"):
+                condition = context["condition"]
+                if condition in ("cool", "rainy"):
+                    reason += (", especially comforting in this weather" if "warm" in style
+                               else f". I'd serve it warm in {condition} weather" if "refreshing" not in style
+                               else f". Pair it with a warm drink in {condition} weather")
+                elif condition == "hot":
+                    reason += (", particularly refreshing in the heat" if "refreshing" in style
+                               else ". I'd keep the portion light in the heat")
+                elif context.get("temperature_c") is not None:
+                    reason += f". At {context['temperature_c']:g}°C, I prioritised meal fit over heat or cold"
+            lines.append(f"- **{name}** — {reason}.")
     return selected, cards, "\n".join(lines)

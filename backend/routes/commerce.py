@@ -306,8 +306,5 @@ async def recommendations_context(
 ) -> Dict[str, Any]:
     db = get_database()
     memory = await build_preference_memory(db, user)
-    weather = await fetch_weather_context(
-        float(user.get("lat", 12.9716)),
-        float(user.get("lng", 77.5946)),
-    )
+    weather = await fetch_weather_context(user.get("city"))
     return {"memory": memory, "weather": weather}

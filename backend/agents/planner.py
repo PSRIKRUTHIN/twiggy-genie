@@ -299,6 +299,10 @@ CUISINE = re.compile(r"\b(chinese|italian|punjabi|indian|thai|mexican|japanese)\
 
 
 def searchable(text):
+    # A request to justify weather-based picks is still a food search.
+    if (meal_advice(text) and re.search(r"\bweather\b", text, re.I)
+            and re.search(r"\b(recommend|suggest|find|show)\b", text, re.I)):
+        return True
     if GROUP.search(text) or re.search(r"\b(what is|explain|define|why|previous|same as|again)\b", text, re.I):
         return False
     filters = search_filters(text, {})

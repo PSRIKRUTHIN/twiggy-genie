@@ -297,6 +297,7 @@ export async function streamChatSSE(token, payload, handlers, signal) {
     return;
   }
 
+  if (signal?.aborted) return;
   checkExpiry(response.status,token);
   if (!response.ok || !response.body) {
     handlers.onError?.(response.status === 429 ? 'Genie is busy. Try again in a minute.' : 'Chat unavailable. Check your connection.');
@@ -309,6 +310,7 @@ export async function streamChatSSE(token, payload, handlers, signal) {
 
   while (true) {
     const { value, done } = await reader.read();
+    if (signal?.aborted) return;
     if (done) throw new Error('Stream interrupted');
     buffer += decoder.decode(value, { stream: true });
     const chunks = buffer.split(/\r?\n\r?\n/);

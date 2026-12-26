@@ -75,10 +75,10 @@ export function useVoice(token) {
             const res = await api.transcribeVoice(token, blob);
             resolve(attempt===generation.current ? res.text : null);
           } catch (err) {
-            onError(err instanceof Error ? err.message : 'Transcription failed.');
+            if (attempt === generation.current) onError(err instanceof Error ? err.message : 'Transcription failed.');
             resolve(null);
           } finally {
-            setTranscribing(false);
+            if (attempt === generation.current) setTranscribing(false);
           }
         };
         recorder.stop();
@@ -112,6 +112,7 @@ export function useVoice(token) {
     transcribing,
     speaking,
     startRecording,
+    cancelRecording,
     stopAndTranscribe,
     speak,
     stopSpeaking,

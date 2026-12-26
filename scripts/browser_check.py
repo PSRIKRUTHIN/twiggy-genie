@@ -22,7 +22,9 @@ def local(route):
     if not url.startswith(base + "/"):
         return route.abort()
     if path == "/api/recommendations/context":
-        return route.fulfill(json={"memory": {}, "weather": {}})
+        return route.fulfill(json={"memory": {}, "weather": {
+            "city": "Hyderabad", "meal_slot": "Dinner", "temperature_c": 24,
+            "sky": "partly cloudy", "available": True, "observed_at": "2026-12-27T19:15"}})
     if path.startswith("/api/"):
         return route.continue_()
     file = (dist / (path.lstrip("/") or "index.html")).resolve()
@@ -93,6 +95,108 @@ with sync_playwright() as driver:
     page.locator("table tbody tr").first.wait_for()
     assert page.locator("table tbody tr").count() == 3
     inspect("chat")
+    page.set_viewport_size(dict(width=1366, height=850))
+    page.get_by_text("partly cloudy", exact=False).first.wait_for()
+    composer = page.get_by_label("Message Genie")
+    new = page.get_by_role("button", name="New chat", exact=True)
+    welcome = page.get_by_text("What would you like to eat", exact=False)
+    selected = page.locator('aside button[aria-current="true"]')
+    selected.wait_for()
+    first_title = "Recommend three suitable dinner"
+    old = page.locator("aside button").filter(has_text=first_title)
+    def cart_state():
+        return page.evaluate("""async () => {
+          const r = await fetch('/api/cart', {headers:{'X-Twiggy-Session':'browser'}});
+          if (!r.ok) throw Error('Unable to verify test cart');
+          const {items, budget_limit, total, user_id} = await r.json();
+          return {items, budget_limit, total, user_id};
+        }""")
+
+    saved_cart = cart_state()
+    assert saved_cart["items"]
+    composer.fill("old draft")
+    new.click()
+    welcome.wait_for()
+    assert composer.evaluate("el => el === document.activeElement && !el.value")
+    assert not selected.count() and not page.locator("table").count()
+    assert cart_state() == saved_cart
+    new.click()
+    old.click()
+    selected.wait_for()
+    page.locator("section").get_by_text(first_title, exact=False).first.wait_for()
+    new.click()
+    with page.expect_request("**/api/chat/stream") as req:
+        composer.fill("Show my cart and preview my order.")
+        page.get_by_label("Send message").click()
+    assert not {"conversation_id", "preview_ref"} & req.value.post_data_json.keys()
+    confirm = page.get_by_text("Confirm & Place Simulated Order", exact=True)
+    confirm.wait_for()
+    selected.wait_for()
+    page.reload()
+    confirm.wait_for()
+    page.set_viewport_size(dict(width=390, height=850))
+    new.click()
+    welcome.wait_for()
+    assert not confirm.count()
+    assert cart_state() == saved_cart
+    page.get_by_role("button", name="Chats", exact=True).click()
+    old.click()
+    page.locator("section").get_by_text(first_title, exact=False).first.wait_for()
+    page.get_by_role("button", name="Chats", exact=True).click()
+    assert page.locator("aside button").filter(has_text="IST").count() == 2
+    page.locator("aside").get_by_text("New chat", exact=True).click()
+    welcome.wait_for()
+    assert not old.is_visible()
+    # Delay a history read even after it has reached the browser.
+    page.evaluate("""() => {
+      const original = window.fetch;
+      window.fetch = async (...args) => {
+        const r = await original(...args);
+        if (String(args[0]).includes('/api/conversations/'))
+          await new Promise(resolve => {window.releaseHistory = resolve});
+        return r;
+      };
+    }""")
+    page.get_by_role("button", name="Chats", exact=True).click()
+    old.click()
+    page.wait_for_function("typeof window.releaseHistory === 'function'")
+    new.click()
+    page.evaluate("window.releaseHistory()")
+    page.wait_for_timeout(250)
+    assert welcome.is_visible() and not selected.count()
+    # Simulate a buffered SSE response that completes despite AbortController.
+    page.evaluate("""() => {
+      const original = window.fetch;
+      window.fetch = (url, options) => {
+        if (!String(url).endsWith('/api/chat/stream')) return original(url, options);
+        window.requestBody = JSON.parse(options.body);
+        window.streamSignal = options.signal;
+        return Promise.resolve(new Response(new ReadableStream({
+          start(c) {
+            const send = text => c.enqueue(new TextEncoder().encode(text));
+            send('event: token\\n' + 'data: {"text":"Streaming fixture"}\\n\\n');
+            window.finishStream = () => {
+              send('event: done\\n' + 'data: {"conversation_id":"stale","reply":"Late result"}\\n\\n');
+              c.close();
+            };
+          }
+        })));
+      };
+    }""")
+    composer.fill("Suggest dinner")
+    page.get_by_label("Send message").click()
+    page.get_by_text("Streaming fixture", exact=True).wait_for()
+    new.click()
+    assert page.evaluate("streamSignal.aborted && !requestBody.preview_ref && !requestBody.conversation_id")
+    page.evaluate("finishStream()")
+    page.wait_for_timeout(250)
+    assert welcome.is_visible() and not selected.count()
+    assert page.evaluate("!Object.keys(sessionStorage).some(k=>k.startsWith('twiggy.chat.'))")
+    assert page.locator("header .tabular-nums").first.inner_text() == "1"
+    page.reload()
+    welcome.wait_for()
+    page.set_viewport_size(dict(width=1366, height=850))
+    print("Desktop/mobile New Chat, history, cart, preview, refresh, delayed load and SSE passed", flush=True)
     page.get_by_label("Toggle color theme").click()
     page.get_by_text("Groups",exact=True).click()
     page.get_by_placeholder("Friday lunch").fill("Friday lunch")

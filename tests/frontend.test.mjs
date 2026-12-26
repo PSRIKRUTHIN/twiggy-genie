@@ -188,3 +188,28 @@ test('browser requests use credentials and a custom header without JS bearer tok
   await api.getCart({userId:'example'});
   await api.logout({userId:'example'});
 });
+
+test('New Chat discards late SSE frames even if the reader ignores abort', async t => {
+  const controller = new AbortController();
+  const calls = [];
+  let deliver;
+  const reading = new Promise(resolve => {
+    t.mock.method(globalThis, 'fetch', async () => ({
+      ok: true,
+      body: { getReader: () => ({ read: () => new Promise(finish => {
+        deliver = finish;
+        resolve();
+      }) }) },
+    }));
+  });
+  const request = streamChatSSE('test', {}, {
+    onDone: value => calls.push(value),
+    onToken: value => calls.push(value),
+  }, controller.signal);
+  await reading;
+  controller.abort();
+  deliver({done:false, value:new TextEncoder().encode(
+    'event: token\ndata: {"text":"old"}\n\nevent: done\ndata: {"conversation_id":"old"}\n\n')});
+  await request;
+  assert.deepEqual(calls, []);
+});

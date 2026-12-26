@@ -31,9 +31,27 @@ const SUGGESTED_PROMPTS = [
   'Order my usual dinner',
 ];
 
+function WeatherSummary({ weather }) {
+  if (!weather?.meal_slot) return null;
+  return (
+    <p className="mt-2 flex items-start gap-1.5 text-xs text-stone-600 dark:text-stone-300">
+      <CloudSun className="mt-0.5 h-3.5 w-3.5 shrink-0 text-orange-500" />
+      <span>
+        {weather.city} · {weather.meal_slot} (IST)
+        {weather.available && Number.isFinite(weather.temperature_c) && weather.sky && (
+          <>
+            <br />{weather.sky} · {weather.temperature_c}°C · {weather.observed_at?.slice(11,16)} IST
+            <br /><a className="underline" href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a>
+          </>
+        )}
+      </span>
+    </p>
+  );
+}
+
 export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) {
   const { token, user, cart, setCart, refreshCart } = useAuth();
-  const { notify } = useToast();
+  const { notify, toasts, dismiss } = useToast();
   const voice = useVoice(token);
 
   const [query,setQuery] = useState('');
@@ -48,6 +66,9 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
   const [confirming, setConfirming] = useState(null);
   const [recContext, setRecContext] = useState(null);
   const abortRef = useRef(null);
+  const inputRef = useRef(null);
+  // Any new navigation or send supersedes outstanding history reads.
+  const revision = useRef(0);
   const scrollEndRef = useRef(null);
 
   useEffect(() => {
@@ -60,19 +81,38 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
       .listConversations(token)
       .then(setConversations)
       .catch(() => {});
-    api
-      .getRecommendationsContext(token)
-      .then(setRecContext)
-      .catch(() => {});
   }, [token]);
+
+  useEffect(() => {
+    if (!token) return;
+    let current = true;
+    const load = async () => {
+      if (document.hidden) return;
+      try {
+        const context = await api.getRecommendationsContext(token);
+        if (current) setRecContext(context);
+      } catch {
+        if (current) setRecContext(null);
+      }
+    };
+    load();
+    const timer = setInterval(load, 300000);
+    document.addEventListener('visibilitychange', load);
+    return () => {
+      current = false;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', load);
+    };
+  }, [token, user?.city]);
 
   const chatKey = 'twiggy.chat.' + user?.id;
   useEffect(() => {
     if (!token || !user?.id) return;
+    const request = revision.current;
     const id = sessionStorage.getItem(chatKey);
     let current = true;
     if (id) api.getConversation(token, id).then(detail => {
-      if (!current || abortRef.current || sessionStorage.getItem(chatKey) !== id) return;
+      if (!current || revision.current !== request || abortRef.current || sessionStorage.getItem(chatKey) !== id) return;
       setActiveConvId(id);
       setMessages((Array.isArray(detail.messages) ? detail.messages.filter(Boolean) : []).map((m, index) => ({ ...m, id: id + '-' + index })));
     }).catch(() => {});
@@ -80,12 +120,14 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
   }, [chatKey, token, user?.id]);
 
   const openConversation = async (convId) => {
+    const request = ++revision.current;
     abortRef.current?.abort();
     setInput('');
     voice.cancelRecording();
     voice.stopSpeaking();
     try {
       const detail = await api.getConversation(token, convId);
+      if (revision.current !== request) return;
       sessionStorage.setItem(chatKey, detail.id);
       setActiveConvId(detail.id);
       setMessages(
@@ -100,7 +142,7 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
         }))
       );
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Unable to load conversation.', 'error');
+      if (revision.current === request) notify(err instanceof Error ? err.message : 'Unable to load conversation.', 'error');
     }
   };
 
@@ -114,7 +156,10 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
     }));
     return () => stops.forEach(stop => stop());
   }, [token, liveIds]);
-  useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(() => () => {
+    revision.current++;
+    abortRef.current?.abort();
+  }, []);
 
   if (!user || !token) {
     return (
@@ -145,20 +190,31 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
   }
 
   const startNewChat = () => {
+    revision.current++;
+    const previous = abortRef.current;
+    abortRef.current = null;
+    previous?.abort();
+    for (const toast of toasts) if (toast.tone === 'error') dismiss(toast.id);
+    setHistoryOpen(false);
+    setQuery('');
+    setStreaming(false);
+    setConfirming(null);
     setInput('');
     voice.cancelRecording();
     voice.stopSpeaking();
-    abortRef.current?.abort();
     sessionStorage.removeItem(chatKey);
     setActiveConvId(null);
     setMessages([]);
     setStatusLabel(null);
+    inputRef.current?.focus();
+    if (previous) refreshCart();
   };
 
   const sendMessage = async (text, opts) => {
     const cleaned = text.trim();
     if (!cleaned || streaming || abortRef.current) return;
 
+    revision.current++;
     const userMsg = {
       id: `u-${Date.now()}`,
       role: 'user',
@@ -185,14 +241,14 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
     const controller = new AbortController();
     abortRef.current = controller;
 
-    const cold = setTimeout(()=>setStatusLabel('Still waiting for Genie. The service may be waking up…'),12000);
+    const cold = setTimeout(()=>abortRef.current === controller && setStatusLabel('Still waiting for Genie. The service may be waking up…'),12000);
     const timer = setTimeout(() => controller.abort(), 100000);
     try {
       await streamChatSSE(
         token,
         {
           message: cleaned,
-          conversation_id: activeConvId,
+          conversation_id: activeConvId || undefined,
           preview_ref: chatReference(opts?.preview ?? messages.findLast(m => m.preview)?.preview),
           trusted_ui_action: opts?.action,
           acknowledged_total: opts?.second ? opts.preview.total : undefined,
@@ -246,8 +302,13 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
             }
             if (meta.reply) setMessages(prev => prev.map(m =>
               m.id === assistantId ? { ...m, content: meta.reply } : m));
-            sessionStorage.setItem(chatKey, meta.conversation_id);
-            setActiveConvId(meta.conversation_id);
+            if (meta.conversation_id) {
+              sessionStorage.setItem(chatKey, meta.conversation_id);
+              setActiveConvId(meta.conversation_id);
+            }
+            if (meta.weather_context?.city && meta.weather_context.city === user.city) {
+              setRecContext(prev => ({ ...prev, weather: meta.weather_context }));
+            }
             setStatusLabel(null);
             setStreaming(false);
             if (meta.safety_notices?.length) {
@@ -355,7 +416,7 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
         <button className="p-3 lg:hidden" onClick={()=>setHistoryOpen(false)}>Back to chat</button>
         <div className="border-b border-stone-200 p-3 dark:border-stone-800">
           <button
-            disabled={streaming} onClick={()=>{startNewChat();setHistoryOpen(false);}}
+            onClick={startNewChat}
             className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-stone-900 px-3 py-2 text-xs font-medium text-white hover:bg-orange-600 dark:bg-stone-100 dark:text-stone-900 dark:hover:bg-orange-500 dark:hover:text-white cursor-pointer"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -376,7 +437,7 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
             ) : (
               conversations.filter(c=>c.title.toLowerCase().includes(query.toLowerCase())).map((conv) => (
                 <div key={conv.id} className="border-b border-stone-300/50 py-2">
-                <button disabled={streaming}
+                <button disabled={streaming} aria-current={activeConvId === conv.id ? "true" : undefined}
                   onClick={() => {openConversation(conv.id);setHistoryOpen(false);}}
                   className={`w-full break-words rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors cursor-pointer ${
                     activeConvId === conv.id
@@ -417,17 +478,7 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
               No {user.allergens.join(', ')}
             </p>
           )}
-          {recContext?.weather?.meal_slot && (
-            <p className="mt-2 flex items-start gap-1.5 text-stone-500 dark:text-stone-400">
-              <CloudSun className="mt-0.5 h-3.5 w-3.5 shrink-0 text-orange-500" />
-              <span>
-                {recContext.weather.meal_slot}
-                {Number.isFinite(recContext.weather.temperature_c)
-                  ? ` · ${recContext.weather.temperature_c}°C`
-                  : ''}
-              </span>
-            </p>
-          )}
+          <WeatherSummary weather={recContext?.weather} />
         </div>
       </aside>
 
@@ -435,7 +486,7 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
       <section className="flex h-full min-w-0 min-h-0 flex-col bg-[#faf7f2] dark:bg-[#12100e]">
         <div className="flex justify-between px-4 py-2 text-sm lg:hidden">
           <button onClick={()=>setHistoryOpen(true)}>Chats</button>
-          <button disabled={streaming} onClick={startNewChat}>New chat</button>
+          <button onClick={startNewChat}>New chat</button>
           <button onClick={()=>onNavigate('cart')}>Cart · {inr(cart?.total || 0)}</button>
         </div>
         <div className="flex-1 min-h-0 overflow-y-auto px-4 py-6 sm:px-6">
@@ -444,6 +495,7 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
               <h2 className="font-display text-2xl font-bold text-stone-900 dark:text-stone-100">
                 What would you like to eat, {user.name.split(' ')[0]}?
               </h2>
+              <div className="lg:hidden"><WeatherSummary weather={recContext?.weather} /></div>
               <p className="mt-2 text-sm text-stone-600 dark:text-stone-400">
                 {recContext?.weather?.suggestion_hint ||
                   'Try ordering in English or Hinglish. Genie enforces your safety profile via MCP tools.'}
@@ -514,7 +566,7 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
 
             <input
               type="text"
-              aria-label="Message Genie" value={input}
+              ref={inputRef} aria-label="Message Genie" value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="Ask in English or Hinglish… e.g. spicy paneer under 400"
               className="h-10 min-w-0 flex-1 rounded-xl border border-stone-300 bg-stone-50 px-3.5 text-sm text-stone-900 outline-none focus:border-orange-500 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-100"

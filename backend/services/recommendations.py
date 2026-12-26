@@ -10,13 +10,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+import math
+import time
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import httpx
 from pymongo.asynchronous.database import AsyncDatabase
 
+from backend.models.entities import CITY_DEFAULT_COORDS
 from backend.services.guardrails import evaluate_dish_safety
 
 
@@ -36,53 +41,74 @@ def get_meal_slot(hour_ist: Optional[int] = None) -> str:
     return "Late Night"
 
 
-async def fetch_weather_context(lat: float, lng: float) -> Dict[str, Any]:
-    """Fetch real current weather via Open-Meteo with graceful fallback."""
-    meal_slot = get_meal_slot()
-    fallback = {
-        "available": False,
-        "meal_slot": meal_slot,
-        "temperature_c": None,
-        "condition": "unavailable",
-        "suggestion_hint": f"Great time for {meal_slot.lower()} favourites.",
-    }
-    try:
-        async with httpx.AsyncClient(timeout=3.5) as client:
-            resp = await client.get(
-                "https://api.open-meteo.com/v1/forecast",
-                params={
-                    "latitude": round(lat, 4),
-                    "longitude": round(lng, 4),
-                    "current": "temperature_2m,precipitation,weather_code",
-                },
-            )
-            if resp.status_code != 200:
-                return fallback
-            current = resp.json().get("current", {})
-            temp = current.get("temperature_2m")
-            precip = float(current.get("precipitation") or 0.0)
-            code = int(current.get("weather_code") or 0)
-            if precip > 0.2 or code in {51, 53, 55, 61, 63, 65, 80, 81, 82, 95}:
-                condition = "rainy"
-                hint = "Rainy weather — warm soups, pakoras, chai, or spicy biryani fit nicely."
-            elif temp is not None and float(temp) >= 32:
-                condition = "hot"
-                hint = "Warm outside — lighter South Indian plates, lassi, or fresh bowls hit the spot."
-            elif temp is not None and float(temp) <= 18:
-                condition = "cool"
-                hint = "Cool breeze — hot curries, tandoori platters, and comfort noodles pair well."
-            else:
-                condition = "pleasant"
-                hint = f"Pleasant weather for {meal_slot.lower()} delivery."
-            return {
-                "available": True,
-                "meal_slot": meal_slot,
-                "temperature_c": temp,
-                "condition": condition,
-                "suggestion_hint": hint,
-            }
-    except Exception:
-        return fallback
+_SKY = {
+    0: "clear", 1: "mainly clear", 2: "partly cloudy", 3: "overcast",
+    45: "fog", 48: "rime fog",
+    **dict.fromkeys((51, 53, 55), "drizzle"),
+    **dict.fromkeys((56, 57), "freezing drizzle"),
+    **dict.fromkeys((61, 63, 65), "rain"),
+    **dict.fromkeys((66, 67), "freezing rain"),
+    **dict.fromkeys((71, 73, 75, 77, 85, 86), "snow"),
+    **dict.fromkeys((80, 81, 82), "rain showers"),
+    95: "thunderstorm", 96: "thunderstorm with hail", 99: "thunderstorm with hail",
+}
+_IST = timezone(timedelta(hours=5, minutes=30))
+_weather_cache = {}
+_log = logging.getLogger(__name__)
+
+
+async def _current(city):
+    lat, lng = CITY_DEFAULT_COORDS[city]
+    async with httpx.AsyncClient(timeout=2.5) as client:
+        for attempt in range(2):
+            try:
+                response = await client.get("https://api.open-meteo.com/v1/forecast", params={
+                    "latitude": lat, "longitude": lng, "current": "temperature_2m,weather_code",
+                    "timezone": "Asia/Kolkata",
+                })
+                if response.status_code < 500 or attempt:
+                    break
+            except httpx.TransportError:
+                if attempt:
+                    raise
+    response.raise_for_status()
+    data = response.json()
+    current = data["current"]
+    temp, code = current["temperature_2m"], current["weather_code"]
+    if (type(temp) not in (float, int) or not math.isfinite(temp) or not -90 <= temp <= 60
+            or type(code) is not int or code not in _SKY or data["utc_offset_seconds"] != 19800
+            or data["current_units"]["temperature_2m"] != "°C"):
+        raise ValueError("Invalid weather data")
+    observed = datetime.fromisoformat(current["time"])
+    if observed.tzinfo is None:
+        observed = observed.replace(tzinfo=_IST)
+    age = (datetime.now(_IST) - observed).total_seconds()
+    if not -300 <= age <= 1800:
+        raise ValueError("Stale weather")
+    condition = ("rainy" if 51 <= code <= 67 or code in (80, 81, 82, 95, 96, 99)
+                 else "cool" if temp <= 18 or _SKY[code] == "snow"
+                 else "hot" if temp >= 32 else "pleasant")
+    return dict(available=True, temperature_c=temp, condition=condition, sky=_SKY[code],
+                observed_at=observed.astimezone(_IST).strftime("%Y-%m-%dT%H:%M"))
+
+
+async def fetch_weather_context(city: str) -> Dict[str, Any]:
+    """Cache city-level observations only. Recompute the IST meal period on each read."""
+    fallback = dict(available=False, temperature_c=None, condition="unavailable")
+    slot = get_meal_slot()
+    if city not in CITY_DEFAULT_COORDS:
+        return dict(fallback, meal_slot=slot)
+    expires, result = _weather_cache.get(city, (0, None))
+    if expires <= time.monotonic():
+        try:
+            result = await asyncio.wait_for(_current(city), timeout=5)
+        except Exception as exc:
+            status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+            _log.warning("Open-Meteo unavailable (%s, HTTP %s)", type(exc).__name__, status)
+            result = fallback
+        _weather_cache[city] = (time.monotonic() + (300 if result["available"] else 20), result)
+    return dict(result, city=city, meal_slot=slot,
+                suggestion_hint=f"Great time for {slot.lower()} favourites.")
 
 
 async def build_preference_memory(
