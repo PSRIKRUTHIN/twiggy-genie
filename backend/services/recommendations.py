@@ -122,7 +122,7 @@ async def build_preference_memory(
         for item in order.get("items", []):
             did = item.get("dish_id")
             if did:
-                dish_counter[did] += int(item.get("quantity", 1))
+                dish_counter[did] += 1
             if "spice_level" in item and item["spice_level"] is not None:
                 spice_values.append(int(item["spice_level"]))
 
@@ -137,6 +137,8 @@ async def build_preference_memory(
 
     safe_favorites: List[Dict[str, Any]] = []
     for did, count in dish_counter.most_common(12):
+        if count < 2:
+            continue
         dish = live_dish_map.get(did)
         if not dish:
             continue
@@ -199,7 +201,7 @@ async def build_preference_memory(
         "total_orders": len(orders),
         "favorite_restaurants": [
             {"restaurant_id": rid, "name": rest_names.get(rid, rid), "orders": cnt}
-            for rid, cnt in rest_counter.most_common(5)
+            for rid, cnt in rest_counter.most_common(5) if cnt >= 2
         ],
         "favorite_dishes": safe_favorites[:6],
         "preferred_spice_level": avg_spice,

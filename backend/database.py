@@ -66,6 +66,7 @@ def get_client() -> AsyncMongoClient:
 async def ensure_indexes(db: AsyncDatabase) -> None:
     """Create unique, query, and TTL indexes across all collections."""
     # Users
+    await db.revocations.create_index("expires", expireAfterSeconds=0)
     await db.users.create_index([("email", ASCENDING)], unique=True, name="uniq_user_email")
     await db.users.create_index([("id", ASCENDING)], unique=True, name="uniq_user_id")
     await db.users.create_index(

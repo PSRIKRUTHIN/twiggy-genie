@@ -6,19 +6,19 @@ from typing import Any, Dict
 
 from fastapi import Depends, HTTPException, Request, status
 
+from backend.services.browser_session import request_token
 from backend.database import get_database
 from backend.services.guardrails import GuardrailViolationError
 from backend.services.security import (
     AuthenticationError,
     decode_access_token,
-    extract_bearer_token,
 )
 
 
 async def get_current_user(request: Request) -> Dict[str, Any]:
     """Require valid Bearer JWT token and load current user document from MongoDB."""
     try:
-        token = extract_bearer_token(request.headers.get("authorization"))
+        token = request_token(request)
         payload = decode_access_token(token)
     except AuthenticationError as exc:
         raise HTTPException(
@@ -29,6 +29,8 @@ async def get_current_user(request: Request) -> Dict[str, Any]:
 
     db = get_database()
     user = await db.users.find_one({"id": payload["sub"]}, {"password_hash": 0})
+    if payload.get("jti") and await db.revocations.find_one({"_id": payload["jti"]}):
+        user = None
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -41,7 +43,7 @@ async def get_current_user(request: Request) -> Dict[str, Any]:
 def get_bearer_token(request: Request) -> str:
     """Extract raw Bearer JWT token from the Authorization header for MCP HTTP forwarding."""
     try:
-        return extract_bearer_token(request.headers.get("authorization"))
+        return request_token(request)
     except AuthenticationError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

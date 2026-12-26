@@ -12,11 +12,22 @@ export class ApiError extends Error {
   }
 }
 
+// Browser sessions carry only the expected account id in JS.
+function transport(token) {
+  if (typeof token === 'string') return {credentials:'omit', headers:{Authorization:'Bearer '+token}};
+  return {credentials:'include', headers:{'X-Twiggy-Session':'browser',
+    ...(token?.userId ? {'X-Twiggy-User':token.userId} : {})}};
+}
+
+function checkExpiry(status, token) {
+  if (status===401 && token?.userId && typeof window !== 'undefined')
+    window.dispatchEvent(new CustomEvent('twiggy-expired', {detail:token}));
+}
+
 async function requestJson(path, options = {}, token) {
   const headers = new Headers(options.headers);
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
+  const auth = transport(token);
+  for (const [key,value] of Object.entries(auth.headers)) headers.set(key,value);
   if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
@@ -25,6 +36,8 @@ async function requestJson(path, options = {}, token) {
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
       ...options,
+      credentials: auth.credentials,
+      cache: "no-store",
       headers,
     });
   } catch {
@@ -36,6 +49,7 @@ async function requestJson(path, options = {}, token) {
   }
 
   if (!response.ok) {
+    checkExpiry(response.status, token);
     let message = `Request failed (${response.status})`;
     let code;
     let details;
@@ -60,14 +74,15 @@ async function requestJson(path, options = {}, token) {
 export const api = {
   health: () => requestJson('/health'),
 
+  session: signal => requestJson('/api/auth/session',{signal}),
   register: (payload) =>
-    requestJson('/api/auth/register', {
+    requestJson('/api/auth/browser/register', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
   login: (email, password) =>
-    requestJson('/api/auth/login', {
+    requestJson('/api/auth/browser/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     }),
@@ -101,7 +116,7 @@ export const api = {
       token
     ),
 
-  getCart: (token) => requestJson('/api/cart', {}, token),
+  getCart: (token, signal) => requestJson('/api/cart', {signal}, token),
 
   addToCart: (token, dishId, quantity, replaceOther = false) =>
     requestJson(
@@ -193,10 +208,16 @@ export const api = {
 
   transcribeVoice: (token, blob) => {
     const form = new FormData();
-    form.append('audio', blob, 'voice-order.webm');
+    form.append('audio', blob, blob.type.includes('mp4') ? 'voice-order.mp4' : 'voice-order.webm');
     return requestJson('/api/voice/transcribe', { method: 'POST', body: form }, token);
   },
 
+  logout: token => requestJson('/api/auth/logout', {method:'POST'}, token),
+  renameChat: (token,id,title) => requestJson('/api/conversations/'+encodeURIComponent(id), {method:'PATCH',body:JSON.stringify({title})}, token),
+  deleteChat: (token,id) => requestJson('/api/conversations/'+encodeURIComponent(id), {method:'DELETE'}, token),
+  groupRestaurants: token => requestJson('/api/groups/restaurants', {}, token),
+  editGroupItem: (token,id,dish,quantity) => requestJson('/api/groups/'+encodeURIComponent(id)+'/items/'+encodeURIComponent(dish),
+    { method:'PATCH', body:JSON.stringify({quantity}) }, token),
   listGroups: (token) => requestJson('/api/groups', {}, token),
 
   createGroup: (token, title, restaurantId) =>
@@ -259,8 +280,9 @@ export async function streamChatSSE(token, payload, handlers, signal) {
   try {
     response = await fetch(`${API_BASE_URL}/api/chat/stream`, {
       method: 'POST',
+      credentials: transport(token).credentials,
       headers: {
-        Authorization: `Bearer ${token}`,
+        ...transport(token).headers,
         'Content-Type': 'application/json',
         Accept: 'text/event-stream',
       },
@@ -275,6 +297,7 @@ export async function streamChatSSE(token, payload, handlers, signal) {
     return;
   }
 
+  checkExpiry(response.status,token);
   if (!response.ok || !response.body) {
     handlers.onError?.(response.status === 429 ? 'Genie is busy. Try again in a minute.' : 'Chat unavailable. Check your connection.');
     return;
@@ -330,10 +353,12 @@ export function subscribeOrderStreamSSE(token, orderId, onOrder, onError) {
       const resp = await fetch(
         `${API_BASE_URL}/api/orders/${encodeURIComponent(orderId)}/stream`,
         {
-          headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' },
+          credentials: transport(token).credentials,
+          headers: { ...transport(token).headers, Accept: 'text/event-stream' },
           signal: controller.signal,
         }
       );
+      checkExpiry(resp.status, token);
       if ([401, 403, 404].includes(resp.status)) return onError?.('Order unavailable.');
       if (!resp.ok || !resp.body) throw new Error('Offline');
       const reader = resp.body.getReader();

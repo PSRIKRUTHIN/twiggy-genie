@@ -115,7 +115,7 @@ async def exec_search_restaurants(
             limit=limit,
             include_untrusted_note=False,
         )
-        results = await search_restaurants_and_dishes(db, user, **filters)
+        results = await search_restaurants_and_dishes(db, user, dishes_per_restaurant=None, **filters)
         return SearchRestaurantsOutput(
             ok=True,
             tool="search_restaurants",
@@ -168,6 +168,8 @@ async def exec_add_to_cart(
     *,
     dish_id: str,
     quantity: int = 1,
+    replace_dish_id: Optional[str] = None,
+    expected_version: Optional[int] = None,
     replace_other_restaurant: bool = False,
 ) -> AddToCartOutput:
     try:
@@ -176,6 +178,7 @@ async def exec_add_to_cart(
             user,
             dish_id=dish_id,
             quantity=quantity,
+            replace_dish_id=replace_dish_id, expected_version=expected_version,
             replace_other_restaurant=replace_other_restaurant,
         )
         return AddToCartOutput(ok=True, tool="add_to_cart", data=cart)

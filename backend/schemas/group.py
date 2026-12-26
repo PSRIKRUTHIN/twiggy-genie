@@ -10,7 +10,7 @@ from backend.models.entities import DietType
 
 
 class GroupOrderCreateRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     title: str = Field(..., min_length=2, max_length=80)
     restaurant_id: str = Field(..., min_length=1, max_length=32)
@@ -27,6 +27,11 @@ class GroupOrderAddItemRequest(BaseModel):
 
     dish_id: str = Field(..., min_length=1, max_length=32)
     quantity: int = Field(..., ge=1, le=25)
+
+
+class GroupItemEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    quantity: int = Field(ge=0, le=25, strict=True)
 
 
 class GroupParticipantItem(BaseModel):
@@ -47,6 +52,9 @@ class GroupParticipantSummary(BaseModel):
     allergens: List[str]
     items: List[GroupParticipantItem] = Field(default_factory=list)
     subtotal: float = 0.0
+    delivery_share: float = 0.0
+    gst_share: float = 0.0
+    payable: float = 0.0
     safety_warnings: List[str] = Field(default_factory=list)
 
 

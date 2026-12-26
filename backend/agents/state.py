@@ -9,6 +9,10 @@ class GenieAgentState(TypedDict, total=False):
     language: str
     resolved_tool: Dict[str, Any]
     no_match: bool
+    provider_error: Dict[str, str]
+    correction_used: bool
+    direct_cart: bool
+    displayed: Dict[str, Any]
     completion_checked: bool
     repeat_search: bool
     search_cache: Dict[str, Any]

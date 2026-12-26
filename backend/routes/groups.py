@@ -10,6 +10,7 @@ from backend.database import get_database
 from backend.routes.deps import get_current_user, raise_for_guardrail
 from backend.schemas.group import (
     GroupFinalizeRequest,
+    GroupItemEdit,
     GroupHighValueConfirmRequest,
     GroupOrderAddItemRequest,
     GroupOrderCreateRequest,
@@ -29,6 +30,29 @@ from backend.services.commerce import (
 from backend.services.guardrails import GuardrailViolationError
 
 router = APIRouter(prefix="/api/groups", tags=["groups"])
+
+
+@router.get("/restaurants")
+async def group_restaurants(user=Depends(get_current_user)):
+    """Open and closed venues independent of the host's personal dish filters."""
+    from backend.services.commerce import _user_coords
+    from backend.services.eta import calculate_eta_minutes, haversine_km
+    from backend.config import get_settings
+    db = get_database()
+    fields = {k: 1 for k in ("id", "name", "city", "cuisine", "rating", "is_open", "lat", "lng")}
+    rows = await db.restaurants.find({"city": user["city"]}, {**fields, "_id": 0}).sort("name", 1).to_list(None)
+    minima = {}
+    async for dish in db.dishes.find({"restaurant_id": {"$in": [r["id"] for r in rows]}},
+                                      {"restaurant_id": 1, "prep_minutes": 1}):
+        rid = dish["restaurant_id"]
+        minima[rid] = min(minima.get(rid, dish["prep_minutes"]), dish["prep_minutes"])
+    settings = get_settings()
+    for rest in rows:
+        if rest["id"] in minima and rest["is_open"]:
+            rest["eta"] = calculate_eta_minutes(minima[rest["id"]],
+                haversine_km(*_user_coords(user), rest["lat"], rest["lng"]),
+                settings.delivery_speed_kmh, settings.delivery_pickup_buffer_minutes)
+    return rows
 
 
 @router.get("", response_model=List[GroupOrderResponse])
@@ -90,6 +114,16 @@ async def add_group_item(
     except GuardrailViolationError as exc:
         raise_for_guardrail(exc)
         raise
+
+
+@router.patch("/{group_id}/items/{dish_id}", response_model=GroupOrderResponse)
+async def edit_item(group_id: str, dish_id: str, payload: GroupItemEdit,
+                    user: Dict[str, Any] = Depends(get_current_user)):
+    try:
+        return await add_item_to_group_order(get_database(), user, group_id, dish_id,
+                                             payload.quantity, absolute=True)
+    except GuardrailViolationError as exc:
+        raise_for_guardrail(exc)
 
 
 @router.post("/{group_id}/preview")

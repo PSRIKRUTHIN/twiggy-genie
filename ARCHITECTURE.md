@@ -1,11 +1,14 @@
 # Twiggy Genie — System Architecture & Security Design
 
+See the [V6 audit and test evidence](V6_AUDIT.md), [40-case review](EVALUATION_ANALYSIS.md) and [Render rollout](DEPLOYMENT_CHECKLIST.md) for the current release.
+
+
 ## 1. High-Level System Architecture
 
 ```text
 ┌─────────────────────────┐       ┌──────────────────────────┐
 │  React (JSX) + Vite     │       │ External MCP Clients     │
-│  Frontend (Vercel)      │       │ (Inspector/Cursor/Claude)│
+│  Frontend (Render)      │       │ (Inspector/Cursor/Claude)│
 │  JWT held in memory     │       │ Bearer JWT on /mcp       │
 └────────────┬────────────┘       └────────────┬─────────────┘
              │ HTTPS + live SSE                │ Streamable HTTP (exact /mcp)
@@ -20,7 +23,7 @@
 │           ▼                            ▲                    │
 │  ┌─────────────────────────────────────┴────────────────┐   │
 │  │   LangGraph Single-Agent Workflow (Groq API LLM)     │   │
-│  │   Uses official MCP SDK streamablehttp_client +      │   │
+│  │   Uses official MCP SDK streamable_http_client +      │   │
 │  │   ClientSession with user Bearer JWT -> /mcp         │   │
 │  └──────────────────────────┬───────────────────────────┘   │
 │                             ▼                               │
@@ -160,6 +163,12 @@ Group checkout uses `POST /api/groups/{id}/preview`. The owner reviews the retur
 
 ## 9. Tracking and streaming
 
-The tracking path reads up to 100 recent orders for the authenticated user, calculates live stages from UTC timestamps, and requests clarification when several are active. It invokes `track_order` or `cancel_order` over authenticated MCP. A terminal order is reported instead of attempting cancellation. Only chat generation uses Groq. Order updates use a separate authenticated SSE endpoint. Chat and the tracking view share the subscription helper with bounded reconnects. Each card derives remaining simulation time from the configured delivery deadline. Timelines display IST. Authentication stays in memory. After refresh sign in again and reopen chat to resume the stored conversation. Session storage holds only its user-scoped identifier.
+The tracking path reads up to 100 recent orders for the authenticated user, calculates live stages from UTC timestamps, and requests clarification when several are active. It invokes `track_order` or `cancel_order` over authenticated MCP. A terminal order is reported instead of attempting cancellation. Only chat generation uses Groq. Order updates use a separate authenticated SSE endpoint. Chat and the tracking view share the subscription helper with bounded reconnects. Each card derives remaining simulation time from the configured delivery deadline. Timelines display IST. The browser restores the session and cart before routing. Session storage holds only its user-scoped identifier.
 
 The interface renders assistant text with React Markdown and GFM. Raw HTML and images are disabled. External restaurant data remains untrusted. The model may misread unusual phrasing. Enforcement of diet, allergens, totals and valid confirmation remains in commerce services.
+
+## Browser identity
+
+The browser exchanges a login or registration body at `/api/auth/browser/login` or `/api/auth/browser/register` for a profile and a host-only HttpOnly cookie. The JS handle contains an account ID. On startup the provider waits for `GET /api/auth/session` and a matching cart. An aborted load cannot install a stale account. A 401 returns to guest state. A failed read gets bounded retries and a manual recovery screen. Logout revokes the signed token ID until expiry and expires the cookie in the same partition. A failed sign-out stays visible.
+
+The browser supplies `X-Twiggy-Session` and uses credentialed requests including streaming. The API checks origin and compares the expected user ID where supplied. An originless same-origin read requires browser fetch metadata. External clients use the existing bearer login and MCP requires a bearer. The server passes authenticated credentials to its MCP client without putting them in URLs.

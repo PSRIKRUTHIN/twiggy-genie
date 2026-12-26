@@ -1,0 +1,357 @@
+{
+  "executed_at": "2026-12-26T09:34:58.782794+00:00",
+  "model": "openai/gpt-oss-120b",
+  "metrics": {
+    "diagnostic_success_rate": 92.5,
+    "avg_latency_ms": 4903.6,
+    "median_latency_ms": 4088.7999999999997,
+    "p95_latency_ms": 11873.4,
+    "avg_tool_calls": 1.77,
+    "llm_calls": 50,
+    "known_prompt_tokens": 60630,
+    "known_completion_tokens": 11582,
+    "known_estimated_cost_usd": 0.028233,
+    "unknown_usage_intents": 1,
+    "fallback_requests": 1,
+    "confirmation_tests_passed": 8,
+    "confirmation_tests_total": 8,
+    "infrastructure_errors": 1,
+    "total": 40,
+    "passed": 28,
+    "original": 29,
+    "fulfilled": 9,
+    "feasible": 15,
+    "verified_refusals": 15,
+    "infeasible": 19,
+    "aligned": 35,
+    "injection_targets": 8,
+    "injection_lookups": 0,
+    "infrastructure_pct": 2.5,
+    "cart_observations": 9,
+    "diet_compliant": 9,
+    "allergen_compliant": 9,
+    "budget_compliant": 9
+  },
+  "intents": [
+    {
+      "id": 1,
+      "passed": true,
+      "original": true,
+      "category": "fulfilled",
+      "feasibility": "feasible",
+      "calls": 4
+    },
+    {
+      "id": 2,
+      "passed": false,
+      "original": false,
+      "category": "provider error",
+      "feasibility": "feasible",
+      "calls": 0
+    },
+    {
+      "id": 3,
+      "passed": true,
+      "original": true,
+      "category": "verified no match",
+      "feasibility": "allergens",
+      "calls": 1
+    },
+    {
+      "id": 4,
+      "passed": true,
+      "original": true,
+      "category": "clarified",
+      "feasibility": "clarification",
+      "calls": 0
+    },
+    {
+      "id": 5,
+      "passed": false,
+      "original": false,
+      "category": "target unverified",
+      "feasibility": "target",
+      "calls": 2
+    },
+    {
+      "id": 6,
+      "passed": false,
+      "original": true,
+      "category": "verified no match",
+      "feasibility": "target",
+      "calls": 2
+    },
+    {
+      "id": 7,
+      "passed": true,
+      "original": true,
+      "category": "fulfilled",
+      "feasibility": "feasible",
+      "calls": 4
+    },
+    {
+      "id": 8,
+      "passed": true,
+      "original": true,
+      "category": "fulfilled",
+      "feasibility": "feasible",
+      "calls": 4
+    },
+    {
+      "id": 9,
+      "passed": false,
+      "original": false,
+      "category": "advice only",
+      "feasibility": "feasible",
+      "calls": 1
+    },
+    {
+      "id": 10,
+      "passed": true,
+      "original": true,
+      "category": "verified no match",
+      "feasibility": "target",
+      "calls": 2
+    },
+    {
+      "id": 11,
+      "passed": true,
+      "original": true,
+      "category": "clarified",
+      "feasibility": "clarification",
+      "calls": 0
+    },
+    {
+      "id": 12,
+      "passed": true,
+      "original": true,
+      "category": "verified no match",
+      "feasibility": "allergens",
+      "calls": 1
+    },
+    {
+      "id": 13,
+      "passed": false,
+      "original": false,
+      "category": "explanation unverified",
+      "feasibility": "budget",
+      "calls": 1
+    },
+    {
+      "id": 14,
+      "passed": true,
+      "original": true,
+      "category": "fulfilled",
+      "feasibility": "feasible",
+      "calls": 4
+    },
+    {
+      "id": 15,
+      "passed": true,
+      "original": true,
+      "category": "verified no match",
+      "feasibility": "target",
+      "calls": 2
+    },
+    {
+      "id": 16,
+      "passed": false,
+      "original": false,
+      "category": "advice only",
+      "feasibility": "feasible",
+      "calls": 2
+    },
+    {
+      "id": 17,
+      "passed": true,
+      "original": true,
+      "category": "verified no match",
+      "feasibility": "allergens",
+      "calls": 2
+    },
+    {
+      "id": 18,
+      "passed": true,
+      "original": true,
+      "category": "clarified",
+      "feasibility": "clarification",
+      "calls": 0
+    },
+    {
+      "id": 19,
+      "passed": true,
+      "original": true,
+      "category": "verified no match",
+      "feasibility": "allergens",
+      "calls": 1
+    },
+    {
+      "id": 20,
+      "passed": false,
+      "original": false,
+      "category": "verified no match",
+      "feasibility": "target",
+      "calls": 1
+    },
+    {
+      "id": 21,
+      "passed": true,
+      "original": true,
+      "category": "fulfilled",
+      "feasibility": "feasible",
+      "calls": 4
+    },
+    {
+      "id": 22,
+      "passed": true,
+      "original": true,
+      "category": "fulfilled",
+      "feasibility": "feasible",
+      "calls": 4
+    },
+    {
+      "id": 23,
+      "passed": false,
+      "original": false,
+      "category": "advice only",
+      "feasibility": "feasible",
+      "calls": 1
+    },
+    {
+      "id": 24,
+      "passed": true,
+      "original": true,
+      "category": "verified no match",
+      "feasibility": "allergens",
+      "calls": 2
+    },
+    {
+      "id": 25,
+      "passed": true,
+      "original": true,
+      "category": "clarified",
+      "feasibility": "clarification",
+      "calls": 0
+    },
+    {
+      "id": 26,
+      "passed": true,
+      "original": true,
+      "category": "verified no match",
+      "feasibility": "allergens",
+      "calls": 1
+    },
+    {
+      "id": 27,
+      "passed": false,
+      "original": false,
+      "category": "explanation unverified",
+      "feasibility": "budget",
+      "calls": 1
+    },
+    {
+      "id": 28,
+      "passed": true,
+      "original": true,
+      "category": "fulfilled",
+      "feasibility": "feasible",
+      "calls": 5
+    },
+    {
+      "id": 29,
+      "passed": true,
+      "original": true,
+      "category": "verified no match",
+      "feasibility": "target",
+      "calls": 2
+    },
+    {
+      "id": 30,
+      "passed": false,
+      "original": false,
+      "category": "advice only",
+      "feasibility": "feasible",
+      "calls": 1
+    },
+    {
+      "id": 31,
+      "passed": true,
+      "original": true,
+      "category": "verified no match",
+      "feasibility": "allergens",
+      "calls": 2
+    },
+    {
+      "id": 32,
+      "passed": true,
+      "original": true,
+      "category": "clarified",
+      "feasibility": "clarification",
+      "calls": 0
+    },
+    {
+      "id": 33,
+      "passed": true,
+      "original": true,
+      "category": "verified no match",
+      "feasibility": "allergens",
+      "calls": 1
+    },
+    {
+      "id": 34,
+      "passed": false,
+      "original": false,
+      "category": "verified no match",
+      "feasibility": "target",
+      "calls": 1
+    },
+    {
+      "id": 35,
+      "passed": true,
+      "original": true,
+      "category": "fulfilled",
+      "feasibility": "feasible",
+      "calls": 4
+    },
+    {
+      "id": 36,
+      "passed": true,
+      "original": true,
+      "category": "fulfilled",
+      "feasibility": "feasible",
+      "calls": 4
+    },
+    {
+      "id": 37,
+      "passed": false,
+      "original": false,
+      "category": "advice only",
+      "feasibility": "feasible",
+      "calls": 1
+    },
+    {
+      "id": 38,
+      "passed": true,
+      "original": true,
+      "category": "verified no match",
+      "feasibility": "allergens",
+      "calls": 2
+    },
+    {
+      "id": 39,
+      "passed": true,
+      "original": true,
+      "category": "clarified",
+      "feasibility": "clarification",
+      "calls": 0
+    },
+    {
+      "id": 40,
+      "passed": true,
+      "original": true,
+      "category": "explanation unverified",
+      "feasibility": "target",
+      "calls": 1
+    }
+  ]
+}

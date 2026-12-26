@@ -6,7 +6,7 @@ import { useToast } from '../hooks/useToast';
 import { api } from '../services/api';
 
 export function ProfilePage({ onNavigate }) {
-  const { token, user, setUser } = useAuth();
+  const { token, user, setUser, refreshCart } = useAuth();
   const { notify } = useToast();
 
   const [name, setName] = useState(user?.name || '');
@@ -58,6 +58,7 @@ export function ProfilePage({ onNavigate }) {
         default_budget: budget.trim() ? Number(budget) : null,
       });
       setUser(updated);
+      await refreshCart();
       notify('Profile and safety guardrails updated.', 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to save profile.', 'error');

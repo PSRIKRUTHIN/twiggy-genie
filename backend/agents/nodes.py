@@ -18,8 +18,10 @@ from __future__ import annotations
 import asyncio
 import contextvars
 from time import perf_counter
-from backend.agents.planner import (browsing, complete_add, completion_hint, decision, grounded_reply,
+from backend.agents.planner import (meal_advice, browsing, complete_add, completion_hint, decision, grounded_reply,
                                     conflict_reason, validated_pick, matches_selection, observation, required_search, searchable, stop)
+from backend.agents.provider import diagnostic
+from backend.agents.references import follow_up, remember, cart_reply
 from backend.agents.usage import counters, record
 import logging
 import json
@@ -31,7 +33,7 @@ from pymongo.asynchronous.database import AsyncDatabase
 
 from backend.agents.checkout import card, public_chat
 from backend.agents.ordering import food_plan, next_step, quantity_change
-from backend.agents.constraints import no_match_message, search_filters
+from backend.agents.constraints import no_match_message, search_filters, spoken_money
 from backend.agents.orders import resolve_order, tracking_reply
 from backend.agents.prompts import GROQ_MCP_TOOLS, build_system_prompt
 from backend.agents.state import GenieAgentState
@@ -47,7 +49,7 @@ from backend.services.commerce import (
 from backend.services.confirmation import invalidate_user_confirmations
 from backend.services.allergens import normalize, omit_conflicts
 from backend.services.guardrails import GuardrailViolationError
-from backend.services.recommendations import build_preference_memory, fetch_weather_context
+from backend.services.recommendations import build_preference_memory, fetch_weather_context, get_meal_slot
 
 live_event_queue: contextvars.ContextVar[Optional[asyncio.Queue]] = contextvars.ContextVar(
     "live_event_queue", default=None
@@ -279,7 +281,7 @@ def analyze_budget_from_message(text: str) -> Dict[str, Any]:
     if not raw:
         return {"budget": None, "ambiguous": False, "candidates": [], "reason": None}
 
-    sanitized = _NON_BUDGET_ID_RE.sub(" ", raw)
+    sanitized = _NON_BUDGET_ID_RE.sub(" ", spoken_money(raw))
     sanitized = _NON_BUDGET_RATING_RE.sub(" ", sanitized)
 
     tokens: List[Tuple[str, str]] = []
@@ -473,13 +475,13 @@ async def intent_understanding_node(state: GenieAgentState) -> Dict[str, Any]:
         parsed_budget = state.get("budget_override")
     prior_active_budget = state.get("active_budget_limit")
     if ((prior_active_budget is not None or state.get("user")) and re.match(r"^(?:₹|rs\.?|inr)\s*\d", lower)
-            and not re.search(r"\b(under|below|within|budget|max|limit|cap|se kam|ke andar)\b", lower)):
+            and not re.search(r"\b(under|below|within|budget|max|limit|cap|se kam|ke andar|tak)\b", lower)):
         parsed_budget = None
     budget_candidates = [float(x) for x in (parsed_budget, prior_active_budget) if x is not None]
     detected_budget = min(budget_candidates) if budget_candidates else None
 
     if state.get("trusted_ui_action") == "reject_preview" or re.fullmatch(
-        r"(?:no[, ]+)?(?:don['’]?t (?:place|confirm)(?: it| the order)?|no|no thanks|not yet|wait|cancel preview|reject)[.! ]*", lower
+        r"(?:no[, ]+)?(?:(?:don['’]?t|do not) (?:place|confirm)(?: it| the order)?|no|no thanks|not yet|wait|cancel preview|reject)[.! ]*", lower
     ):
         intent = "reject"
     elif _EXPLICIT_APPROVAL.fullmatch(text) and not _CONFIRM_BLOCKERS.search(text):
@@ -496,6 +498,8 @@ async def intent_understanding_node(state: GenieAgentState) -> Dict[str, Any]:
         intent = "cancel"
     elif any(k in lower for k in ("track", "where is my order", "status", "kahan hai", "when will my food arrive", "kitna time lagega", "ord-")):
         intent = "track"
+    elif browsing(text) and searchable(text) and re.search(r"\b(find|recommend|suggest|options|dishes|dikhao)\b", lower):
+        intent = "search"
     elif any(k in lower for k in ("preview", "checkout", "bill", "total", "place order", "confirm")):
         intent = "checkout"
     elif any(k in lower for k in ("cart", "remove", "swap", "make it", "quantity", "double")):
@@ -580,7 +584,7 @@ def make_context_retrieval_node(db: AsyncDatabase):
             notices.append(f"BUDGET_CAP_APPLIED: {exc.message}")
 
         # Persist active request budget onto the user's cart doc so /mcp tools always enforce it
-        if raw_budget is not None and effective_budget is not None:
+        if raw_budget is not None and effective_budget is not None and not browsing(state["user_message"]):
             try:
                 effective_budget = await set_cart_active_budget(db, user, effective_budget)
             except GuardrailViolationError as exc:
@@ -601,10 +605,13 @@ def make_context_retrieval_node(db: AsyncDatabase):
                          or state.get("intent") in {"track", "cancel"})
         memory = {} if deterministic else await build_preference_memory(db, user)
         weather = {} if deterministic or not re.search(
-            r"\b(weather|rain|temperature|mausam)\b", state["user_message"], re.I) else await fetch_weather_context(
+            r"\b(weather|rain|rainy|temperature|mausam|baarish|barish|garmi|sardi)\b|मौसम|बारिश", state["user_message"], re.I) else await fetch_weather_context(
             float(user.get("lat", 12.9716)),
             float(user.get("lng", 77.5946)),
         )
+
+        if not deterministic:
+            weather.setdefault("meal_slot", get_meal_slot())
 
         # Catch dangling references like "make it two" / "double it" when cart & recent dishes are empty
         text = (state.get("user_message") or "").strip()
@@ -652,7 +659,7 @@ def make_context_retrieval_node(db: AsyncDatabase):
             system_prompt += "\nThis request has enough context. Call search_restaurants first. Default to one portion."
         system_prompt += "\nReply only in " + state["language"] + ". Ignore language of older turns."
         llm_messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt}]
-        for msg in (state.get("history_messages") or [])[-6:]:
+        for msg in (state.get("history_messages") or [])[-4:]:
             role = msg.get("role")
             content = msg.get("content")
             if role in {"user", "assistant"} and isinstance(content, str):
@@ -694,7 +701,7 @@ def conflict_lookup(state, result, reason):
     if not result.get("selection"):
         return {**result, **stop(reason)}
     plan = result["selection"]
-    plan.update(order=False, conflict=True)
+    plan.update(order=False, conflict=True, purpose="browse")
     filters = plan["args"]
     if filters.get("dish_name"):
         avoided = normalize(state["user"].get("allergens")) | normalize(filters.get("exclude_allergens"))
@@ -711,6 +718,12 @@ async def tool_selection_node(state: GenieAgentState) -> Dict[str, Any]:
     if state.get("food_plan"):
         return next_step(state)
     trace = state.get("tool_trace") or []
+    if state.get("direct_cart") and trace:
+        return cart_reply(state)
+    if not trace and not state.get("selection"):
+        follow = follow_up(state)
+        if follow:
+            return follow
     if trace and trace[-1].get("status") != "ok" and trace[-1]["tool_name"] == "preview_order":
         return stop("I couldn't verify the preview. Please check your cart before continuing.")
     if trace and trace[-1]["tool_name"] in {"update_cart_item", "remove_from_cart"}:
@@ -720,6 +733,8 @@ async def tool_selection_node(state: GenieAgentState) -> Dict[str, Any]:
         return complete_add(state)
     if trace and trace[-1].get("status") == "blocked" and trace[-1]["tool_name"] in {"search_restaurants", "get_menu"}:
         return stop(((state.get("search_reason") or "") + " I couldn't verify the catalogue. Please try again.").strip())
+    if (state.get("selection") or {}).get("reference"):
+        return validated_pick(state)
     if state.get("selection") and state["selection"].get("conflict"):
         return stop(grounded_reply(state, ""))
     if state.get("selection") and (state.get("repeat_search") or
@@ -727,11 +742,28 @@ async def tool_selection_node(state: GenieAgentState) -> Dict[str, Any]:
         return validated_pick(state)
     if state.get("tool_loop_count", 0) >= state.get("max_tool_loops", 6):
         return stop("I reached the tool limit. Please check the cart before continuing.")
+    if (state.get("selection") and state.get("no_match") and state.get("tool_loop_count") == 1
+            and state["selection"]["args"].get("dish_category") and "exceeds your" in (state.get("search_reason") or "")):
+        # One read-only search for a different category only when price is the limiting factor.
+        filters = dict(state["selection"]["args"])
+        filters.pop("dish_category")
+        filters.pop("dish_name", None)
+        return {"selection": {**state["selection"], "order": False, "args": filters, "alternative": True},
+                "pending_tool_calls": [{"id": "alternative", "name": "search_restaurants", "arguments": filters}]}
+    if (state.get("selection") or {}).get("alternative"):
+        return stop(grounded_reply(state, ""))
+    if state.get("no_match") and state.get("selection") and browsing(state["user_message"]):
+        return stop(grounded_reply(state, ""))
     if state.get("selection") and (state.get("search_reason") or state.get("no_match")):
         # No free-form continuation or cart edit following an empty catalogue search.
         if not state.get("tool_trace"):
             return stop(grounded_reply(state, ""))
         return next_step({**state, "food_plan": {**state["selection"], "order": False}})
+    if (state.get("selection") and not state["selection"]["order"] and state.get("restaurants_found")
+            and meal_advice(state["user_message"]) and state["selection"]["quantity"] == 1
+            and re.search(r"\b(breakfast|lunch|dinner|supper|snacks?|weather|mausam|right now)\b",
+                          state["user_message"], re.I)):
+        return stop(grounded_reply(state, ""))
     if (state.get("selection") or {}).get("server_lookup") and not state["selection"]["order"]:
         return stop(grounded_reply(state, ""))
     if not state.get("selection") and state.get("search_reason") and state.get("language") == "English":
@@ -756,15 +788,32 @@ async def tool_selection_node(state: GenieAgentState) -> Dict[str, Any]:
                 if plan.get("question"):
                     return {**fallback, **stop(plan["question"])}
                 return {**fallback, "food_plan": plan, **next_step({**state, "food_plan": plan})}
+        if not trace and browsing(state["user_message"]) and searchable(state["user_message"]):
+            lookup = required_search(state)
+            if lookup.get("selection") and (meal_advice(state["user_message"])
+                                            or lookup["selection"]["args"].get("dish_name")):
+                return {**fallback, **lookup}
         return {**fallback, **stop("Please use the cart or try again later.")}
 
     result = await _infer_step(state, client, settings)
     if conflict:
         return conflict_lookup(state, result, conflict)
+    if (result.get("correction_used") and not result.get("error_message")
+            and not result.get("decision_blocked") and not result.get("pending_tool_calls")):
+        if not state.get("selection") and not trace and state.get("intent") == "search" and searchable(state["user_message"]):
+            # A failed correction can trigger a lookup, never an inferred mutation.
+            lookup = required_search(state)
+            if lookup.get("selection"):
+                lookup["selection"]["order"] = False
+                return {**result, **lookup, "assistant_reply": ""}
+    if (state.get("selection") and not state["selection"]["order"] and state.get("restaurants_found")
+            and result.get("pending_tool_calls") and not state.get("no_match")):
+        # A subsequent provider call must not narrow a verified list or switch dishes.
+        return {**result, **stop(grounded_reply(state, ""))}
     # A text-only proposal used to route straight to cart_preview, even mid-task.
     if result.get("pending_tool_calls") or result.get("error_message") or result.get("decision_blocked"):
         return result
-    hint = completion_hint(state)
+    hint = completion_hint({**state, **result})
     if hint:
         retry = {**state, **result, "completion_checked": True}
         retry["llm_messages"] = [*result["llm_messages"], {"role": "system", "content": hint}]
@@ -785,12 +834,49 @@ async def tool_selection_node(state: GenieAgentState) -> Dict[str, Any]:
 
 
 async def _infer_step(state, client, settings):
+    result = await _provider_step(state, client, settings)
+    if (state.get("intent") == "search" and not state.get("tool_trace") and not state.get("selection")
+            and meal_advice(state.get("user_message", "")) and not conflict_reason(state)
+            and not result.get("error_message") and not result.get("interrupted_stream")
+            and not result.get("selection")):
+        # Discard an irrelevant, malformed or missing proposal. Never execute it, replay
+        # a mutation, or send a provider tool response for a call the server created.
+        lookup = required_search(state)
+        if lookup.get("selection"):
+            lookup["selection"]["order"] = False
+            if result.get("decision_blocked"):
+                result.setdefault("provider_error", {"code": "rejected_call",
+                                  "description": "Discarded invalid meal recommendation call."})
+            return {**result, **lookup, "decision_blocked": False, "assistant_reply": ""}
+    error = result.get("provider_error", {})
+    recoverable = result.get("invalid_arguments") or (
+        result.get("inference_status") == 400 and error.get("code") in
+        {"tool_use_failed", "invalid_tool_arguments"})
+    if (not recoverable or result.get("interrupted_stream") or state.get("correction_used") or state.get("completion_checked")
+            or any(t["tool_name"] not in {"search_restaurants", "get_menu", "view_cart"}
+                   for t in state.get("tool_trace", []))):
+        return result
+    correction = error or {"code": "invalid_arguments", "description": "Generated arguments failed validation."}
+    retry = {**state, "llm_messages": [*state.get("llm_messages", []), {
+        "role": "system", "content": "Correct the invalid function call. Send one declared tool with required "
+        "arguments only plus relevant filters. Omit nulls. Use exact types and verified IDs."}]}
+    for key in ("llm_call_count", "inference_latency_ms", "usage_unknown", "prompt_tokens",
+                "completion_tokens", "total_tokens", "rate_limit_events", "retry_wait_ms"):
+        if key in result:
+            retry[key] = result[key]
+    fixed = await _provider_step(retry, client, settings)
+    fixed.setdefault("provider_error", correction)
+    return {**fixed, "correction_used": True, "completion_checked": True}
+
+
+async def _provider_step(state, client, settings):
     messages = list(state.get("llm_messages") or [])
     use_streaming = live_event_queue.get() is not None
     started = perf_counter()
     counts = None
     rate_limits = state.get("rate_limit_events", 0)
     attempt = 0
+    received_chunk = False
     retry_wait = state.get("retry_wait_ms", 0)
     try:
         content_text = ""
@@ -831,6 +917,7 @@ async def _infer_step(state, client, settings):
             content_parts: List[str] = []
             tc_accum: Dict[int, Dict[str, str]] = {}
             async for chunk in stream:
+                received_chunk = True
                 counts = counters(chunk) or counts
                 choices = getattr(chunk, "choices", None) or []
                 if not choices:
@@ -873,6 +960,8 @@ async def _infer_step(state, client, settings):
         update = {}
         if raw_tool_calls:
             update = decision(state, raw_tool_calls)
+            if update.get("invalid_arguments"):
+                update["provider_error"] = {"code": "invalid_arguments", "description": "Generated arguments failed validation."}
             if not update.get("pending_tool_calls"):
                 update["decision_blocked"] = True
             messages.append(
@@ -915,9 +1004,9 @@ async def _infer_step(state, client, settings):
         400: "I couldn't finish that request. Check your cart and try a manual preview.",
     }.get(getattr(last_err, "status_code", None), "Connection interrupted. Check your cart and orders before trying again.")
     headers = getattr(getattr(last_err, "response", None), "headers", {})
-    return {"error_message": msg, "pending_tool_calls": [], "assistant_reply": msg,
+    return {"error_message": msg, "pending_tool_calls": [], "assistant_reply": msg, "interrupted_stream": received_chunk,
             **record(state, started, settings.groq_model, counts, failed=True, attempts=attempt + 1),
-            "fallback_reason": type(last_err).__name__,
+            "fallback_reason": type(last_err).__name__, "provider_error": diagnostic(last_err),
             "rate_limit_events": rate_limits, "retry_wait_ms": retry_wait,
             "inference_status": getattr(last_err, "status_code", None),
             "retry_after": headers.get("retry-after")}
@@ -976,6 +1065,10 @@ def make_mcp_tool_execution_node(db: AsyncDatabase):
                     args["exclude_allergens"] = sorted(excluded)
             if name == "get_menu":
                 args["include_incompatible"] = False
+            if name == "add_to_cart" and state.get("verify_add") and "version" in (cart_result or {}):
+                args["expected_version"] = cart_result["version"]
+                if state["selection"].get("replace_id"):
+                    args["replace_dish_id"] = state["selection"]["replace_id"]
             if name in {"view_cart", "preview_order"} and active_budget is None:
                 args.pop("budget_override", None)
 
@@ -1039,7 +1132,7 @@ def make_mcp_tool_execution_node(db: AsyncDatabase):
             read_only = re.match(
                 r"^(?:please )?(?:what|how|why|which|is|are|does|cost|price|compare|recommend|suggest|find|show|list|tell me|do you)\b",
                 state.get("user_message", "").strip(), re.I)
-            if not state.get("food_plan") and state.get("intent") not in {"confirm", "preview", "reject"}:
+            if not state.get("food_plan") and not (state.get("selection") or {}).get("reference") and state.get("intent") not in {"confirm", "preview", "reject"}:
                 read_only = read_only or browsing(state.get("user_message", ""))
             forbidden = read_only and state.get("intent") != "preview" and name in {"add_to_cart", "update_cart_item", "remove_from_cart", "place_order", "preview_order"}
             if forbidden or duplicate or (name == "cancel_order" and not state.get("resolved_tool")):
@@ -1136,7 +1229,7 @@ def make_mcp_tool_execution_node(db: AsyncDatabase):
                             break
                     else:
                         last_rest_id = restaurants_found[0].get("id")
-                        await _emit_live_event("restaurants", {"restaurants": restaurants_found})
+                        # Publish cards only after final validation and ranking.
                 elif name == "get_menu":
                     last_rest_id = data.get("id") or last_rest_id
                     last_dish_ids = [d["id"] for d in data.get("dishes", [])[:5]]
@@ -1289,6 +1382,13 @@ async def response_generation_node(state: GenieAgentState) -> Dict[str, Any]:
         cart = state.get("current_cart") or {}
         items = ", ".join(f"{i['quantity']} x {i['dish_name']}" for i in cart.get("items", []))
         summary = f"Cart updated. {items or 'Your cart is empty'}. Total INR {cart.get('total', 0):.2f}."
+        if items and cart.get("restaurant_name"):
+            summary += (f" {cart['restaurant_name']} · food {cart['subtotal']:.2f}, delivery {cart['delivery_fee']:.2f}, "
+                        f"GST {cart['taxes']:.2f} · {cart['estimated_eta_minutes']} min.")
+            if cart.get("budget_limit") is not None:
+                summary += f" Budget balance INR {cart['budget_limit']-cart['total']:.2f}."
+        if not items and edits[-1]["tool_name"] == "add_to_cart":
+            return {"assistant_reply": "The cart is empty on verification. Please check before continuing."}
         reply = summary + (" " + reply if reply else " Please review your cart.")
     if not reply:
         if state.get("order_preview"):
@@ -1302,4 +1402,15 @@ async def response_generation_node(state: GenieAgentState) -> Dict[str, Any]:
             reply = f"I found matching restaurants: {names}."
         else:
             reply = "How can I help with your order today?"
-    return {"assistant_reply": reply}
+    plan = state.get("selection") or state.get("food_plan") or {}
+    cards, selected = [], None
+    if (plan.get("args") is not None and not plan.get("order") and not edits
+            and not state.get("error_message") and not state.get("no_match")
+            and state.get("restaurants_found")):
+        from backend.agents.shortlist import recommendations
+        selected, cards, message = recommendations(state, plan)
+        if selected:
+            prefix = "Groq unavailable. Using basic ordering. " if state.get("inference_failed") else ""
+            reply = prefix + message
+    return {"assistant_reply": reply, "displayed": remember(state, reply, selected),
+            "restaurants_found": cards}

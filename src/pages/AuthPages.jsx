@@ -9,6 +9,7 @@ export function AuthPages({ mode, onNavigate }) {
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
+  const [visible, setVisible] = useState(false);
   const [password, setPassword] = useState('');
   const [address, setAddress] = useState('Indiranagar 100 Feet Road');
   const [city, setCity] = useState('Bengaluru');
@@ -59,7 +60,7 @@ export function AuthPages({ mode, onNavigate }) {
         </h1>
         <p className="mt-1.5 text-sm text-stone-600 dark:text-stone-400">
           {mode === 'login'
-            ? 'Your JWT session is held safely in memory for this tab.'
+            ? 'Your browser keeps you signed in until your session expires or you sign out.'
             : 'Your diet, allergen, and budget rules are enforced deterministically on every order.'}
         </p>
 
@@ -92,7 +93,7 @@ export function AuthPages({ mode, onNavigate }) {
               Email Address
             </label>
             <input
-              type="email"
+              aria-label="Email address" autoComplete="email" type="email"
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -106,14 +107,16 @@ export function AuthPages({ mode, onNavigate }) {
               Password
             </label>
             <input
-              type="password"
+              aria-label="Password"
+              autoComplete={mode==='login'?'current-password':'new-password'}
+              type={visible?'text':'password'}
               required
               minLength={mode === 'register' ? 8 : 1}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder={mode === 'register' ? 'At least 8 characters' : 'Your password'}
               className="mt-1 w-full rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-2.5 text-sm text-stone-900 outline-none focus:border-orange-500 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-100"
-            />
+            /><button type="button" className="mt-2 text-sm font-semibold text-orange-700 dark:text-orange-300" onClick={()=>setVisible(v=>!v)}>{visible?'Hide':'Show'} password</button>
           </div>
 
           {mode === 'register' && (

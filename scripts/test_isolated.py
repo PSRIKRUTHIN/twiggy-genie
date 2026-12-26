@@ -20,7 +20,7 @@ def port():
         return sock.getsockname()[1]
 
 
-def run(binary):
+def run(binary, browser_python=None):
     db_port = port()
     api_port = port()
     host = f"127.0.0.1:{db_port}"
@@ -57,6 +57,8 @@ def run(binary):
             try:
                 for _ in range(150):
                     if server.started:
+                        if browser_python:
+                            return subprocess.call([browser_python, "scripts/browser_check.py"])
                         return subprocess.call([sys.executable, "-m", "pytest", "backend/tests",
                                                 "-v", "--tb=short", "-p", "no:cacheprovider"])
                     time.sleep(.1)
@@ -70,4 +72,4 @@ def run(binary):
 
 
 if __name__ == "__main__":
-    raise SystemExit(run(sys.argv[1]))
+    raise SystemExit(run(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None))

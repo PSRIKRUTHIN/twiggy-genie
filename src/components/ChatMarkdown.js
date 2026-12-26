@@ -3,7 +3,7 @@ import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 const components = {
-  table: ({ children }) => createElement('div', { className: 'overflow-x-auto' },
+  table: ({ children }) => createElement('div', { className: 'overflow-x-auto', tabIndex: 0, role: 'region', 'aria-label': 'Scrollable comparison table' },
     createElement('table', null, children)),
 };
 

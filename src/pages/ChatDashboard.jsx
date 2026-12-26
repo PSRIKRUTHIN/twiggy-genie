@@ -36,6 +36,8 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
   const { notify } = useToast();
   const voice = useVoice(token);
 
+  const [query,setQuery] = useState('');
+  const [historyOpen,setHistoryOpen] = useState(false);
   const [conversations, setConversations] = useState([]);
   const [activeConvId, setActiveConvId] = useState(null);
   const [messages, setMessages] = useState([]);
@@ -62,8 +64,7 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
       .getRecommendationsContext(token)
       .then(setRecContext)
       .catch(() => {});
-    refreshCart();
-  }, [token, refreshCart]);
+  }, [token]);
 
   const chatKey = 'twiggy.chat.' + user?.id;
   useEffect(() => {
@@ -80,6 +81,9 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
 
   const openConversation = async (convId) => {
     abortRef.current?.abort();
+    setInput('');
+    voice.cancelRecording();
+    voice.stopSpeaking();
     try {
       const detail = await api.getConversation(token, convId);
       sessionStorage.setItem(chatKey, detail.id);
@@ -141,6 +145,9 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
   }
 
   const startNewChat = () => {
+    setInput('');
+    voice.cancelRecording();
+    voice.stopSpeaking();
     abortRef.current?.abort();
     sessionStorage.removeItem(chatKey);
     setActiveConvId(null);
@@ -178,6 +185,7 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
     const controller = new AbortController();
     abortRef.current = controller;
 
+    const cold = setTimeout(()=>setStatusLabel('Still waiting for Genie. The service may be waking up…'),12000);
     const timer = setTimeout(() => controller.abort(), 100000);
     try {
       await streamChatSSE(
@@ -255,7 +263,7 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
             setStatusLabel(null);
             setStreaming(false);
             setMessages((prev) =>
-              prev.map((m) => (m.id === assistantId ? { ...m, content: msg } : m))
+              prev.map((m) => (m.id === assistantId ? { ...m, failed: true, content: msg } : m))
             );
             notify(msg, 'error');
           },
@@ -266,9 +274,10 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
       controller.abort();
     } finally {
       clearTimeout(timer);
+      clearTimeout(cold);
       if (abortRef.current === controller) {
         if (controller.signal.aborted) setMessages(prev => prev.map(m => m.id === assistantId
-          ? { ...m, content: 'Chat stopped. Check your cart and orders before retrying.' } : m));
+          ? { ...m, failed:true, content: 'Chat stopped. Check your cart and orders before retrying.' } : m));
         setMessages(prev => prev.map(m => m.id === assistantId && m.pendingPreview
           ? { ...m, preview: {}, pendingPreview: undefined } : m));
         setConfirming(null);
@@ -326,6 +335,7 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
   };
 
   const handleClearCart = async () => {
+    if (!window.confirm('Clear your cart and invalidate its preview?')) return;
     setCartBusy(true);
     try {
       const updated = await api.clearCart(token);
@@ -339,12 +349,13 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
   };
 
   return (
-    <div className="grid h-[calc(100vh-4rem)] grid-cols-1 lg:grid-cols-[248px_1fr_320px]">
+    <div className="relative grid h-[calc(100dvh-4rem)] grid-rows-[minmax(0,1fr)] grid-cols-1 lg:grid-cols-[220px_minmax(0,1fr)_290px] xl:grid-cols-[248px_minmax(0,1fr)_320px]">
       {/* Left Sidebar: Conversations & User Context */}
-      <aside className="hidden flex-col border-r border-stone-200 bg-[#f6f1e8] lg:flex dark:border-stone-800 dark:bg-[#141210]">
+      <aside className={(historyOpen?'absolute inset-0 z-20 flex lg:static':'hidden')+' min-h-0 flex-col border-r border-stone-200 bg-[#f6f1e8] lg:flex dark:border-stone-800 dark:bg-[#141210]'}>
+        <button className="p-3 lg:hidden" onClick={()=>setHistoryOpen(false)}>Back to chat</button>
         <div className="border-b border-stone-200 p-3 dark:border-stone-800">
           <button
-            onClick={startNewChat}
+            disabled={streaming} onClick={()=>{startNewChat();setHistoryOpen(false);}}
             className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-stone-900 px-3 py-2 text-xs font-medium text-white hover:bg-orange-600 dark:bg-stone-100 dark:text-stone-900 dark:hover:bg-orange-500 dark:hover:text-white cursor-pointer"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -357,23 +368,38 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
             Conversations
           </p>
           <div className="mt-2 space-y-1">
+            <input type="search" aria-label="Search conversations" className="w-full rounded-xl border p-2 text-sm dark:bg-stone-900" value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search chats"/>
             {conversations.length === 0 ? (
               <p className="px-2 py-2 text-xs text-stone-500 dark:text-stone-400">
-                Past chats appear here once saved to MongoDB.
+                Your past chats will appear here.
               </p>
             ) : (
-              conversations.map((conv) => (
-                <button
-                  key={conv.id}
-                  onClick={() => openConversation(conv.id)}
-                  className={`w-full truncate rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors cursor-pointer ${
+              conversations.filter(c=>c.title.toLowerCase().includes(query.toLowerCase())).map((conv) => (
+                <div key={conv.id} className="border-b border-stone-300/50 py-2">
+                <button disabled={streaming}
+                  onClick={() => {openConversation(conv.id);setHistoryOpen(false);}}
+                  className={`w-full break-words rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors cursor-pointer ${
                     activeConvId === conv.id
                       ? 'bg-white text-stone-900 shadow-xs dark:bg-stone-800 dark:text-stone-100'
                       : 'text-stone-600 hover:bg-stone-200/60 dark:text-stone-400 dark:hover:bg-stone-800/70'
                   }`}
                 >
                   {conv.title}
+                  <span className="block mt-1 font-normal">{ist(conv.updated_at)} IST</span>
                 </button>
+                <div className="flex gap-4 px-2 text-xs">
+                  <button disabled={streaming} onClick={async()=>{
+                    const title=window.prompt('Conversation name',conv.title)?.trim();
+                    if(!title)return;
+                    try {await api.renameChat(token,conv.id,title);setConversations(rows=>rows.map(c=>c.id===conv.id?{...c,title}:c));}
+                    catch(e){notify(e.message,'error');}
+                  }}>Rename</button>
+                  <button disabled={streaming} onClick={async()=>{
+                    if(!window.confirm('Delete this conversation? Orders and your cart will stay.'))return;
+                    try {await api.deleteChat(token,conv.id);setConversations(rows=>rows.filter(c=>c.id!==conv.id));if(conv.id===activeConvId)startNewChat();}
+                    catch(e){notify(e.message,'error');}
+                  }}>Delete</button>
+                </div></div>
               ))
             )}
           </div>
@@ -391,12 +417,12 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
               No {user.allergens.join(', ')}
             </p>
           )}
-          {recContext?.weather && (
+          {recContext?.weather?.meal_slot && (
             <p className="mt-2 flex items-start gap-1.5 text-stone-500 dark:text-stone-400">
               <CloudSun className="mt-0.5 h-3.5 w-3.5 shrink-0 text-orange-500" />
               <span>
                 {recContext.weather.meal_slot}
-                {recContext.weather.temperature_c !== null
+                {Number.isFinite(recContext.weather.temperature_c)
                   ? ` · ${recContext.weather.temperature_c}°C`
                   : ''}
               </span>
@@ -406,15 +432,20 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
       </aside>
 
       {/* Center Pane: Streaming Chat */}
-      <section className="flex h-full min-h-0 flex-col bg-[#faf7f2] dark:bg-[#12100e]">
-        <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
+      <section className="flex h-full min-w-0 min-h-0 flex-col bg-[#faf7f2] dark:bg-[#12100e]">
+        <div className="flex justify-between px-4 py-2 text-sm lg:hidden">
+          <button onClick={()=>setHistoryOpen(true)}>Chats</button>
+          <button disabled={streaming} onClick={startNewChat}>New chat</button>
+          <button onClick={()=>onNavigate('cart')}>Cart · {inr(cart?.total || 0)}</button>
+        </div>
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 py-6 sm:px-6">
           {messages.length === 0 ? (
             <div className="mx-auto max-w-xl py-8">
               <h2 className="font-display text-2xl font-bold text-stone-900 dark:text-stone-100">
                 What would you like to eat, {user.name.split(' ')[0]}?
               </h2>
               <p className="mt-2 text-sm text-stone-600 dark:text-stone-400">
-                {recContext?.weather.suggestion_hint ||
+                {recContext?.weather?.suggestion_hint ||
                   'Try ordering in English or Hinglish. Genie enforces your safety profile via MCP tools.'}
               </p>
 
@@ -450,7 +481,12 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
           )}
         </div>
 
-        {/* Composer */}
+        <div className="flex justify-center gap-4 text-xs" role="status">
+          {messages.length>3 && <button onClick={()=>scrollEndRef.current?.scrollIntoView({behavior:'smooth'})}>Latest ↓</button>}
+          {voice.recording && <button onClick={voice.cancelRecording}>Recording · Cancel</button>}
+          {voice.transcribing && 'Transcribing…'}
+          {messages.at(-1)?.failed && <button onClick={()=>setInput(messages.at(-2)?.content || '')}>Review last message before resending</button>}
+        </div>
         <form
           onSubmit={handleFormSubmit}
           className="border-t border-stone-200 bg-white px-4 py-3 dark:border-stone-800 dark:bg-[#161412]"
@@ -478,10 +514,10 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
 
             <input
               type="text"
-              value={input}
+              aria-label="Message Genie" value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="Ask in English or Hinglish… e.g. spicy paneer under 400"
-              className="h-10 flex-1 rounded-xl border border-stone-300 bg-stone-50 px-3.5 text-sm text-stone-900 outline-none focus:border-orange-500 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-100"
+              className="h-10 min-w-0 flex-1 rounded-xl border border-stone-300 bg-stone-50 px-3.5 text-sm text-stone-900 outline-none focus:border-orange-500 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-100"
             />
 
             {streaming ? (
@@ -523,6 +559,7 @@ export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) 
 }
 
 function ChatMessage({ msg, voice, streaming, onSelectRestaurant, handlePreviewFromCart, cart, cartBusy, confirming, sendMessage, onTrackOrder }) {
+  const { notify } = useToast();
   return (
     <div
       className={msg.role === 'user' ? 'flex justify-end' : 'flex justify-start'}
@@ -531,7 +568,7 @@ function ChatMessage({ msg, voice, streaming, onSelectRestaurant, handlePreviewF
         className={
           msg.role === 'user'
             ? 'max-w-[82%] rounded-2xl bg-stone-900 px-4 py-2.5 text-sm text-white dark:bg-stone-100 dark:text-stone-900'
-            : 'w-full max-w-[92%]'
+            : 'min-w-0 w-full max-w-full'
         }
       >
         {msg.role === 'assistant' ? (
@@ -540,6 +577,10 @@ function ChatMessage({ msg, voice, streaming, onSelectRestaurant, handlePreviewF
               <span className="text-xs font-semibold text-orange-600">
                 Twiggy Genie {msg.timestamp && <time className="ml-2 font-normal text-stone-500">{ist(msg.timestamp)} IST</time>}
               </span>
+              {msg.content && <button type="button" className="ml-auto text-xs" onClick={async()=>{
+                try {await navigator.clipboard.writeText(msg.content);notify('Reply copied','success');}
+                catch {notify('Clipboard unavailable. Select the reply to copy it.','error');}
+              }}>Copy</button>}
               {msg.content && (
                 <button
                   type="button"
@@ -581,9 +622,9 @@ function ChatMessage({ msg, voice, streaming, onSelectRestaurant, handlePreviewF
 
             {Array.isArray(msg.restaurants) && msg.restaurants.length > 0 && (
               <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {msg.restaurants.filter(Boolean).slice(0, 4).map((rest) => (
+                {msg.restaurants.filter(Boolean).map((rest) => (
                   <button
-                    key={rest.id}
+                    key={rest.id + "-" + rest.matching_dishes?.[0]?.id}
                     type="button"
                     onClick={() => onSelectRestaurant(rest.id)}
                     className="rounded-xl border border-stone-200 bg-white p-3 text-left transition-colors hover:border-orange-400 dark:border-stone-800 dark:bg-stone-900 dark:hover:border-orange-600 cursor-pointer"
@@ -592,11 +633,15 @@ function ChatMessage({ msg, voice, streaming, onSelectRestaurant, handlePreviewF
                       {rest.name}
                     </p>
                     <p className="mt-0.5 text-xs text-stone-500 dark:text-stone-400">
-                      {rest.cuisine} · ★ {Number.isFinite(rest.rating) ? rest.rating.toFixed(1) : 'N/A'} ·{' '}
-                      {rest.estimated_eta_minutes}m
+                      {rest.cuisine} · Restaurant ★ {Number.isFinite(rest.rating) ? rest.rating.toFixed(1) : 'N/A'} ·{' '}
+                      {rest.matching_dishes?.[0]?.eta_minutes != null &&
+                        <span>Dish ETA {rest.matching_dishes[0].eta_minutes} min</span>}
+                      {rest.estimated_eta_minutes != null && rest.estimated_eta_minutes !== rest.matching_dishes?.[0]?.eta_minutes &&
+                        <span className="block">Fastest restaurant match {rest.estimated_eta_minutes} min</span>}
                       {rest.matching_dishes?.[0]?.estimated_total != null &&
                         <span className="block">{rest.matching_dishes[0].name} · {inr(rest.matching_dishes[0].estimated_total)} incl. fees</span>}
                     </p>
+                    <span className="block text-xs mt-1">View menu →</span>
                   </button>
                 ))}
               </div>

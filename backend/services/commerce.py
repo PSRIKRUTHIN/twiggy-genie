@@ -162,6 +162,7 @@ async def search_restaurants_and_dishes(
     open_only: bool = True,
     limit: int = 12,
     include_untrusted_note: bool = False,
+    dishes_per_restaurant: Optional[int] = 6,
 ) -> List[Dict[str, Any]]:
     """Search restaurants & dishes applying deterministic diet/allergen/ETA filtering."""
     settings = get_settings()
@@ -320,7 +321,7 @@ async def search_restaurants_and_dishes(
         safe_rest = sanitize_restaurant_for_llm(rest)
         safe_rest["distance_km"] = dist_km
         safe_rest["estimated_eta_minutes"] = best_eta
-        safe_rest["matching_dishes"] = matching[:6]
+        safe_rest["matching_dishes"] = matching[:dishes_per_restaurant]
         if include_untrusted_note:
             safe_rest["untrusted_note"] = rest.get("description", "")
         results.append(safe_rest)
@@ -536,6 +537,8 @@ async def add_dish_to_cart(
     dish_id: str,
     quantity: int,
     *,
+    replace_dish_id: Optional[str] = None,
+    expected_version: Optional[int] = None,
     replace_other_restaurant: bool = False,
 ) -> Dict[str, Any]:
     """Add a dish to the user's cart after enforcing all safety guardrails."""
@@ -565,7 +568,15 @@ async def add_dish_to_cart(
     now = datetime.now(timezone.utc)
     existing = await db.carts.find_one({"user_id": user_id})
 
-    if existing and existing.get("items") and existing.get("restaurant_id") != dish["restaurant_id"]:
+    if expected_version is not None and (existing or {}).get("version", 0) != expected_version:
+        raise GuardrailViolationError("CART_MODIFIED", "Cart changed. Review it first.")
+    if replace_dish_id is not None:
+        current = (existing or {}).get("items") or []
+        if (expected_version is None or len(current) != 1 or current[0]["dish_id"] != replace_dish_id
+                or current[0]["quantity"] != qty or rest.get("city") != user.get("city")):
+            raise GuardrailViolationError("CART_MODIFIED", "Recheck the item before replacing it.")
+        items = [{"dish_id": dish_id, "quantity": qty}]
+    elif existing and existing.get("items") and existing.get("restaurant_id") != dish["restaurant_id"]:
         if not replace_other_restaurant:
             raise GuardrailViolationError(
                 "RESTAURANT_CONFLICT",
@@ -587,20 +598,28 @@ async def add_dish_to_cart(
     else:
         items = [{"dish_id": dish_id, "quantity": qty}]
 
-    await db.carts.update_one(
-        {"user_id": user_id},
-        {
-            "$set": {
-                "user_id": user_id,
-                "restaurant_id": dish["restaurant_id"],
-                "restaurant_name": rest["name"],
-                "items": items,
-                "updated_at": now,
+    query = {"user_id": user_id}
+    if expected_version is not None:
+        query["version"] = expected_version
+    try:
+        changed = await db.carts.update_one(
+            query,
+            {
+                "$set": {
+                    "user_id": user_id,
+                    "restaurant_id": dish["restaurant_id"],
+                    "restaurant_name": rest["name"],
+                    "items": items,
+                    "updated_at": now,
+                },
+                "$inc": {"version": 1},
             },
-            "$inc": {"version": 1},
-        },
-        upsert=True,
-    )
+            upsert=existing is None,
+        )
+    except DuplicateKeyError as exc:
+        raise GuardrailViolationError("CART_MODIFIED", "Review the updated cart.") from exc
+    if expected_version is not None and not changed.matched_count and not changed.upserted_id:
+        raise GuardrailViolationError("CART_MODIFIED", "Review the updated cart.")
     await invalidate_user_confirmations(db, user_id)
     await _clear_stale_pending_confirmations(db, user_id)
     return await build_cart_response(db, user)
@@ -849,7 +868,7 @@ def serialize_order(order_doc: Dict[str, Any]) -> Dict[str, Any]:
         "can_cancel": can_cancel,
         "is_simulated": True,
         "high_value_verified": bool(order_doc.get("high_value_verified", False)),
-        "confirmation_id": order_doc.get("confirmation_id"),
+
         "group_order_id": order_doc.get("group_order_id"),
     }
 
@@ -1108,6 +1127,21 @@ async def cancel_user_order(
 # Group Ordering
 # ---------------------------------------------------------------------------
 
+def split_group_bill(participants, delivery, taxes):
+    """Apportion each charge separately in paise, largest remainder then join order."""
+    weights = [round(p["subtotal"] * 100) for p in participants]
+    subtotal = sum(weights)
+    for label, charge in (("delivery_share", delivery), ("gst_share", taxes)):
+        amount = round(charge * 100)
+        pieces = [divmod(amount * w, subtotal or 1) for w in weights]
+        spare = amount - sum(q for q, _ in pieces)
+        extra = set(sorted(range(len(weights)), key=lambda i: -pieces[i][1])[:spare])
+        for i, participant in enumerate(participants):
+            participant[label] = (pieces[i][0] + int(i in extra)) / 100
+    for p in participants:
+        p["payable"] = round(p["subtotal"] + p["delivery_share"] + p["gst_share"], 2)
+
+
 def _serialize_group_order(doc: Dict[str, Any]) -> Dict[str, Any]:
     settings = get_settings()
     participants_out: List[Dict[str, Any]] = []
@@ -1129,6 +1163,7 @@ def _serialize_group_order(doc: Dict[str, Any]) -> Dict[str, Any]:
     delivery_fee = calculate_delivery_fee(doc.get("distance_km", 3.2), combined_subtotal) if combined_subtotal > 0 else 0.0
     taxes = calculate_taxes(combined_subtotal)
     total = round(combined_subtotal + delivery_fee + taxes, 2)
+    split_group_bill(participants_out, delivery_fee, taxes)
     created = doc["created_at"]
     updated = doc.get("updated_at") or created
     return {
@@ -1169,6 +1204,7 @@ async def create_group_order(
         "id": f"GRP-{secrets.token_hex(4).upper()}",
         "distance_km": haversine_km(*_user_coords(owner), float(rest["lat"]), float(rest["lng"])),
         "share_code": secrets.token_hex(3).upper(),
+        "invite_expires": now + timedelta(days=7),
         "title": title.strip(),
         "owner_id": owner["id"],
         "owner_name": owner["name"],
@@ -1206,6 +1242,9 @@ async def join_group_order(
         raise GuardrailViolationError("GROUP_CLOSED", "This group order is no longer open.")
 
     if not any(p["user_id"] == user["id"] for p in doc.get("participants", [])):
+        expiry = doc.get("invite_expires")
+        if expiry and expiry.replace(tzinfo=timezone.utc) <= datetime.now(timezone.utc):
+            raise GuardrailViolationError("INVITE_EXPIRED", "This invitation has expired.")
         participant = {
             "user_id": user["id"],
             "name": user["name"],
@@ -1215,7 +1254,7 @@ async def join_group_order(
             "safety_warnings": [],
         }
         doc = await db.group_orders.find_one_and_update(
-            {"id": doc["id"], "status": "OPEN"},
+            {"id": doc["id"], "status": "OPEN", "participants.user_id": {"$ne": user["id"]}},
             {
                 "$unset": {"preview_hash": ""},
                 "$push": {"participants": participant},
@@ -1223,6 +1262,8 @@ async def join_group_order(
             },
             return_document=ReturnDocument.AFTER,
         )
+    if not doc:
+        raise GuardrailViolationError("GROUP_CHANGED", "Group changed. Refresh your groups.")
     return _serialize_group_order(doc)
 
 
@@ -1232,9 +1273,10 @@ async def add_item_to_group_order(
     group_id: str,
     dish_id: str,
     quantity: int,
+    *, absolute: bool = False,
 ) -> Dict[str, Any]:
     settings = get_settings()
-    qty = validate_quantity(quantity, settings.max_item_quantity)
+    qty = 0 if absolute and quantity == 0 else validate_quantity(quantity, settings.max_item_quantity)
     doc = await db.group_orders.find_one({"id": group_id})
     if not doc:
         raise GuardrailViolationError("GROUP_NOT_FOUND", "Group order not found.")
@@ -1246,6 +1288,12 @@ async def add_item_to_group_order(
     if idx < 0:
         raise GuardrailViolationError("NOT_A_PARTICIPANT", "Join this group order before adding items.")
 
+    previous = [it for it in participants[idx]["items"] if it["dish_id"] == dish_id]
+    if absolute and not previous:
+        raise GuardrailViolationError("ITEM_NOT_FOUND", "Choose an item from your own plate.")
+    if not qty:
+        return await _save_group_items(db, doc, idx, [it for it in participants[idx]["items"]
+                                                     if it["dish_id"] != dish_id])
     dish = await db.dishes.find_one({"id": dish_id, "restaurant_id": doc["restaurant_id"]})
     if not dish:
         raise GuardrailViolationError("DISH_NOT_FOUND", "Dish not found at this group order's restaurant.")
@@ -1263,45 +1311,27 @@ async def add_item_to_group_order(
     if not safety.allowed:
         raise GuardrailViolationError("SAFETY_BLOCKED", " ".join(safety.reasons))
 
-    entry = participants[idx]
-    items = list(entry.get("items", []))
-    matched = False
-    for it in items:
-        if it["dish_id"] == dish_id:
-            it["quantity"] = validate_quantity(int(it["quantity"]) + qty, settings.max_item_quantity)
-            it["line_total"] = round(float(dish["price"]) * it["quantity"], 2)
-            matched = True
-            break
-    if not matched:
-        items.append(
-            {
-                "dish_id": dish["id"],
-                "dish_name": dish["name"],
-                "unit_price": float(dish["price"]),
-                "quantity": qty,
-                "line_total": round(float(dish["price"]) * qty, 2),
-                "veg_type": dish["veg_type"],
-                "jain_friendly": bool(dish.get("jain_friendly", False)),
-                "allergens": list(dish.get("allergens", [])),
-            }
-        )
-    entry["items"] = items
+    if previous and not absolute:
+        qty = validate_quantity(previous[0]["quantity"] + qty, settings.max_item_quantity)
+    items = [it for it in participants[idx]["items"] if it["dish_id"] != dish_id]
+    items.append(dict(dish_id=dish_id, dish_name=dish["name"], unit_price=dish["price"],
+                      quantity=qty, line_total=round(dish["price"] * qty, 2),
+                      **{k: dish[k] for k in ("veg_type", "jain_friendly", "allergens", "prep_minutes", "spice_level")}))
+    return await _save_group_items(db, doc, idx, items)
 
-    # Check cross-group allergen awareness warnings (informational, non-blocking for own plate)
-    warnings: List[str] = []
-    for other in participants:
-        if other["user_id"] == user["id"]:
-            continue
-        overlap = set(other.get("allergens", [])) & set(dish.get("allergens", []))
-        if overlap:
-            warnings.append(
-                f"{dish['name']} contains {', '.join(sorted(overlap))}, which {other['name']} is allergic to."
-            )
-    entry["safety_warnings"] = list(dict.fromkeys(entry.get("safety_warnings", []) + warnings))
-    participants[idx] = entry
 
+async def _save_group_items(db, doc, idx, items):
+    from copy import deepcopy
+    participants = deepcopy(doc["participants"])
+    participants[idx]["items"] = items
+    for member in participants:
+        member["safety_warnings"] = sorted({
+            f"{it['dish_name']} contains {a}, a listed allergy in this group."
+            for it in member["items"] for other in participants if other != member
+            for a in set(it["allergens"]).intersection(other.get("allergens", []))
+        })
     updated = await db.group_orders.find_one_and_update(
-        {"id": group_id, "status": "OPEN", "updated_at": doc["updated_at"]},
+        {"id": doc["id"], "status": "OPEN", "participants": doc["participants"]},
         {
             "$set": {
                 "participants": participants,
@@ -1316,7 +1346,7 @@ async def add_item_to_group_order(
         return_document=ReturnDocument.AFTER,
     )
     if not updated:
-        raise GuardrailViolationError("GROUP_CLOSED", "This group order is no longer open for edits.")
+        raise GuardrailViolationError("GROUP_CHANGED", "Group changed. Refresh before editing.")
     return _serialize_group_order(updated)
 
 
@@ -1334,12 +1364,12 @@ def _compute_group_totals(doc: Dict[str, Any], owner: Dict[str, Any], rest: Dict
                     "dish_name": f"{it['dish_name']} ({p['name']})",
                     "veg_type": it["veg_type"],
                     "jain_friendly": it["jain_friendly"],
-                    "spice_level": 1,
+                    "spice_level": it["spice_level"],
                     "allergens": it.get("allergens", []),
                     "unit_price": it["unit_price"],
                     "quantity": it["quantity"],
                     "line_total": it["line_total"],
-                    "prep_minutes": 15,
+                    "prep_minutes": it["prep_minutes"],
                 }
             )
     user_lat, user_lng = _user_coords(owner)
@@ -1359,6 +1389,24 @@ async def _validate_selection(db, user, restaurant_id, dish_id):
     if not safety.allowed:
         raise GuardrailViolationError("SAFETY_BLOCKED", " ".join(safety.reasons))
     return dish
+
+
+async def _group_quote(db, doc, owner, rest):
+    # Resolve old carts and recheck the current menu before pricing.
+    ids = [it["dish_id"] for p in doc["participants"] for it in p["items"]]
+    menu = {d["id"]: d for d in await db.dishes.find(
+        {"restaurant_id": rest["id"], "id": {"$in": ids}}).to_list(length=None)}
+    from copy import deepcopy
+    current = deepcopy(doc)
+    for member in current["participants"]:
+        for it in member["items"]:
+            dish = menu.get(it["dish_id"])
+            if not dish:
+                raise GuardrailViolationError("DISH_NOT_FOUND", "Remove unavailable items before checkout.")
+            for k in ("prep_minutes", "spice_level", "allergens", "veg_type", "jain_friendly"):
+                it[k] = dish[k]
+            it["dish_name"] = dish["name"]
+    return _compute_group_totals(current, owner, rest)
 
 
 async def _check_group(db, doc, owner, total):
@@ -1384,7 +1432,7 @@ async def preview_group(db, owner, group_id):
         raise GuardrailViolationError("OWNER_ONLY_ACTION", "Only the owner can preview an open group.")
     rest = await db.restaurants.find_one({"id": doc["restaurant_id"]})
     validate_restaurant_open(rest)
-    items, _, _, _, total, distance = _compute_group_totals(doc, owner, rest)
+    items, subtotal, fee, tax, total, distance = await _group_quote(db, doc, owner, rest)
     if not items:
         raise GuardrailViolationError("CART_EMPTY", "Add an item before previewing.")
     await _check_group(db, doc, owner, total)
@@ -1393,10 +1441,15 @@ async def preview_group(db, owner, group_id):
     result = await db.group_orders.update_one(
         {"id": group_id, "status": "OPEN", "participants": doc["participants"]},
         {"$set": {"preview_hash": hashlib.sha256(key.encode()).hexdigest(), "preview_total": total,
-                  "preview_expires": expiry, "high_value_confirmed": False, "distance_km": distance}})
+                  "preview_expires": expiry, "high_value_confirmed": False, "distance_km": distance,
+                  "preview_address": owner.get("address", ""), "preview_items": items}})
     if not result.matched_count:
         raise GuardrailViolationError("CART_MODIFIED", "Group changed. Preview again.")
     return {"confirmation_id": key, "total": total, "items": items,
+            "subtotal": subtotal, "delivery_fee": fee, "taxes": tax, "expires_at": expiry,
+            "delivery_address": owner.get("address", ""), "restaurant_name": rest["name"],
+            "estimated_eta_minutes": calculate_eta_minutes(max(it["prep_minutes"] for it in items), distance,
+                get_settings().delivery_speed_kmh, get_settings().delivery_pickup_buffer_minutes),
             "requires_high_value_confirm": requires_second_confirmation(total, get_settings().high_value_threshold_inr)}
 
 
@@ -1420,7 +1473,7 @@ async def grant_group_high_value_confirmation(
 
     rest = await db.restaurants.find_one({"id": doc["restaurant_id"]})
     validate_restaurant_open(rest)
-    combined_items, _, _, _, total, _ = _compute_group_totals(doc, owner, rest)
+    combined_items, _, _, _, total, _ = await _group_quote(db, doc, owner, rest)
     if not combined_items:
         raise GuardrailViolationError("CART_EMPTY", "Add at least one item before confirming the group order.")
 
@@ -1487,8 +1540,8 @@ async def finalize_group_order(
     rest = await db.restaurants.find_one({"id": doc["restaurant_id"]})
     validate_restaurant_open(rest)
 
-    combined_items, subtotal, delivery_fee, taxes, total, dist_km = _compute_group_totals(doc, owner, rest)
-    max_prep = 15
+    combined_items, subtotal, delivery_fee, taxes, total, dist_km = await _group_quote(db, doc, owner, rest)
+    max_prep = max((it["prep_minutes"] for it in combined_items), default=0)
     if not combined_items:
         raise GuardrailViolationError("CART_EMPTY", "Add at least one item before finalizing the group order.")
 
@@ -1496,7 +1549,9 @@ async def finalize_group_order(
     needs_hv = requires_second_confirmation(total, settings.high_value_threshold_inr)
     await _check_group(db, doc, owner, total)
     digest = hashlib.sha256(confirmation_id.encode()).hexdigest()
-    if doc.get("preview_hash") != digest or doc.get("preview_total") != total:
+    if (doc.get("preview_hash") != digest or doc.get("preview_total") != total
+            or doc.get("preview_items") != combined_items or doc.get("preview_address") != owner.get("address", "")
+            or doc.get("distance_km") != dist_km):
         raise GuardrailViolationError("CONFIRMATION_INVALIDATED", "Preview this group again.")
     claim_query: Dict[str, Any] = {
         "participants": doc["participants"],
@@ -1538,18 +1593,6 @@ async def finalize_group_order(
 
     now = datetime.now(timezone.utc)
     order_id = f"ORD-{secrets.token_hex(4).upper()}"
-    # Atomically claim OPEN -> FINALIZED so concurrent finalize calls cannot create duplicate orders
-    claimed_group = await db.group_orders.find_one_and_update(
-        claim_query,
-        {"$set": {"status": "FINALIZED", "final_order_id": order_id, "updated_at": now}},
-        return_document=ReturnDocument.AFTER,
-    )
-    if not claimed_group:
-        raise GuardrailViolationError(
-            "GROUP_FINALIZE_CONFLICT",
-            "Group order was already finalized or modified concurrently.",
-        )
-
     order_doc = {
         "id": order_id,
         "user_id": owner["id"],
@@ -1574,29 +1617,17 @@ async def finalize_group_order(
         "group_order_id": group_id,
     }
     try:
-        await db.orders.insert_one(order_doc)
-    except DuplicateKeyError as exc:
-        raise GuardrailViolationError(
-            "DUPLICATE_ORDER",
-            "A simulated order for this group has already been placed.",
-        ) from exc
+        async with db.client.start_session() as session:
+            async with await session.start_transaction():
+                claimed_group = await db.group_orders.find_one_and_update(
+                    claim_query, {"$set": {"status": "FINALIZED", "final_order_id": order_id, "updated_at": now}},
+                    return_document=ReturnDocument.AFTER, session=session)
+                if not claimed_group:
+                    raise GuardrailViolationError("GROUP_FINALIZE_CONFLICT", "Group changed. Request a new preview.")
+                await db.orders.insert_one(order_doc, session=session)
     except OperationFailure as exc:
-        await db.group_orders.update_one(
-            {"id": group_id, "final_order_id": order_id},
-            {"$set": {"status": "OPEN", "final_order_id": None, "updated_at": datetime.now(timezone.utc)}},
-        )
-        if _is_write_conflict(exc):
-            raise GuardrailViolationError(
-                "GROUP_FINALIZE_CONFLICT",
-                "Group order finalization hit a concurrent write conflict. Please retry.",
-            ) from exc
-        raise
-    except Exception:
-        await db.group_orders.update_one(
-            {"id": group_id, "final_order_id": order_id},
-            {"$set": {"status": "OPEN", "final_order_id": None, "updated_at": datetime.now(timezone.utc)}},
-        )
-        raise
+        raise GuardrailViolationError("GROUP_FINALIZE_CONFLICT",
+                                      "Could not confirm checkout. Check order history before retrying.") from exc
 
     return {
         "group": _serialize_group_order(claimed_group),

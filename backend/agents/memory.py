@@ -27,7 +27,7 @@ async def get_or_create_conversation(
     doc = {
         "id": new_id,
         "user_id": user_id,
-        "title": (first_message.strip()[:56] or "New order chat"),
+        "title": (first_message.strip()[:120] or "New order chat"),
         "messages": [],
         "last_restaurant_id": None,
         "last_dish_ids": [],
@@ -49,6 +49,7 @@ async def append_conversation_turn(
     assistant_reply: str,
     tool_trace: List[Dict[str, Any]],
     *,
+    displayed: Optional[Dict[str, Any]] = None,
     last_restaurant_id: Optional[str] = None,
     last_dish_ids: Optional[List[str]] = None,
     last_order_id: Optional[str] = None,
@@ -72,7 +73,7 @@ async def append_conversation_turn(
             "order": order,
         },
     ]
-    updates: Dict[str, Any] = {"updated_at": now}
+    updates: Dict[str, Any] = {"updated_at": now, "displayed": displayed or {}}
     if last_restaurant_id is not None:
         updates["last_restaurant_id"] = last_restaurant_id
     if last_dish_ids is not None:

@@ -23,12 +23,23 @@ def record(state, started, model, counts=None, failed=False, attempts=1):
         "usage_unknown": state.get("usage_unknown", False) or counts is None,
         "inference_failed": failed,
     }
-    if counts:
-        p, c = counts
+    if counts or state.get("total_tokens"):
+        p, c = counts or (0, 0)
         result["prompt_tokens"] = state.get("prompt_tokens", 0) + p
         result["completion_tokens"] = state.get("completion_tokens", 0) + c
         result["total_tokens"] = result["prompt_tokens"] + result["completion_tokens"]
     return result
+
+
+def intent_label(state):
+    purpose = (state.get("selection") or {}).get("purpose")
+    if purpose:
+        return {"browse": "SEARCH", "recommend": "RECOMMEND", "meal": "MEAL_FULFILMENT",
+                "dish": "ADD_TO_CART", "ambiguous": "CLARIFICATION"}.get(purpose, "SEARCH")
+    return {"cart": "MODIFY_CART", "quantity": "MODIFY_CART", "checkout": "PREVIEW_ORDER",
+            "preview": "PREVIEW_ORDER", "confirm": "CONFIRM_ORDER", "reject": "REJECT_PREVIEW",
+            "track": "TRACK_ORDER", "cancel": "CANCEL_ORDER", "clarify": "CLARIFICATION"}.get(
+                state.get("intent"), "SEARCH")
 
 
 def summary(state):
@@ -44,6 +55,8 @@ def summary(state):
         except ValueError:
             pass
     return {
+        "intent": "VIEW_CART" if state.get("direct_cart") else intent_label(state),
+        "provider_error": state.get("provider_error"), "correction_used": state.get("correction_used", False),
         "fallback_used": mode == "fallback", "fallback_reason": state.get("fallback_reason"),
         "estimated_cost_usd": cost, "rate_limit_events": state.get("rate_limit_events", 0),
         "mcp_duration_ms": sum(t.get("duration_ms", 0) for t in trace),

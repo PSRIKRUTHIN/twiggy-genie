@@ -6,7 +6,7 @@ import { useToast } from '../hooks/useToast';
 import { api } from '../services/api';
 
 export function RestaurantMenuPage({ restaurantId, onNavigate }) {
-  const { token, setCart } = useAuth();
+  const { token, setCart, cart, user } = useAuth();
   const { notify } = useToast();
   const [restaurant, setRestaurant] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -28,7 +28,9 @@ export function RestaurantMenuPage({ restaurantId, onNavigate }) {
     if (!token) return;
     setBusyDishId(dish.id);
     try {
-      const updated = await api.addToCart(token, dish.id, 1);
+      const replace = Boolean(cart?.items?.length && cart.restaurant_id !== restaurantId);
+      if (replace && !window.confirm('Replace all items from '+cart.restaurant_name+' with '+dish.name+'?')) return;
+      const updated = await api.addToCart(token, dish.id, 1, replace);
       setCart(updated);
       notify(`Added ${dish.name} to cart.`, 'success');
     } catch (err) {
@@ -112,7 +114,7 @@ export function RestaurantMenuPage({ restaurantId, onNavigate }) {
             {(restaurant.dishes || []).map((dish) => (
               <DishCard
                 key={dish.id}
-                dish={dish}
+                dish={dish} budget={cart?.budget_limit ?? user?.default_budget}
                 busy={busyDishId === dish.id}
                 onAdd={handleAddDish}
               />

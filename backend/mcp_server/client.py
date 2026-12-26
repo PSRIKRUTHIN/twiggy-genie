@@ -1,6 +1,6 @@
 """Real MCP Streamable HTTP client used by the LangGraph Genie agent.
 
-Invokes tools over the official Python MCP SDK (`streamablehttp_client` +
+Invokes tools over the official Python MCP SDK (`streamable_http_client` +
 `ClientSession`) against the remote `/mcp` Streamable HTTP endpoint using the
 authenticated user's JWT Bearer token — never calling handler functions directly.
 """
@@ -12,7 +12,8 @@ import time
 from typing import Any, Dict, Tuple
 
 from mcp import ClientSession
-from mcp.client.streamable_http import streamablehttp_client
+import httpx
+from mcp.client.streamable_http import streamable_http_client
 
 from backend.config import get_settings
 
@@ -134,11 +135,10 @@ async def call_mcp_tool(
     headers = {"Authorization": f"Bearer {bearer_token}"}
 
     try:
-        async with streamablehttp_client(
-            url=endpoint,
-            headers=headers,
-            timeout=settings.groq_timeout_seconds,
-        ) as transport:
+        async with (
+            httpx.AsyncClient(headers=headers, timeout=settings.groq_timeout_seconds) as http,
+            streamable_http_client(endpoint, http_client=http) as transport,
+        ):
             # Official MCP SDK returns (read, write, get_session_id)
             read_stream, write_stream = transport[0], transport[1]
             async with ClientSession(read_stream, write_stream) as session:

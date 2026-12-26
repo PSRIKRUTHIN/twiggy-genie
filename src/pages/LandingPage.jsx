@@ -7,15 +7,15 @@ export function LandingPage({ onNavigate, isAuthenticated }) {
       <section className="grid grid-cols-1 items-center gap-10 lg:grid-cols-12 lg:gap-12">
         <div className="lg:col-span-5">
           <p className="text-xs font-semibold uppercase tracking-[0.14em] text-orange-600">
-            Remote MCP · LangGraph · Groq API
+            Food delivery · English & Hinglish
           </p>
           <h1 className="mt-3 font-display text-[clamp(2.4rem,4.4vw,3.9rem)] font-bold leading-[1.06] tracking-tight text-stone-900 dark:text-stone-100">
-            Order safely with an AI agent you can audit.
+            What are you craving today?
           </h1>
           <p className="mt-5 max-w-[46ch] text-base leading-relaxed text-stone-600 dark:text-stone-400">
-            Twiggy Genie connects conversational English and Hinglish food ordering to a real
-            Streamable HTTP MCP server—enforcing allergen, diet, budget, and confirmation rules
-            in deterministic backend code before every simulated order.
+            Tell Genie what you feel like eating and how much you want to spend.
+            Compare dishes that match your preferences, including delivery and GST.
+            You confirm every simulated order.
           </p>
 
           <div className="mt-7 flex flex-wrap items-center gap-3">
@@ -30,7 +30,7 @@ export function LandingPage({ onNavigate, isAuthenticated }) {
               onClick={() => onNavigate('restaurants')}
               className="inline-flex items-center gap-2 rounded-xl border border-stone-300 bg-white px-5 py-3 text-sm font-medium text-stone-800 transition-colors hover:bg-stone-100 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-200 dark:hover:bg-stone-800 cursor-pointer"
             >
-              Browse Menus
+              Browse Restaurants
             </button>
           </div>
 

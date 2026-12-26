@@ -19,7 +19,7 @@ def build_system_prompt(
         "items": [(i["dish_id"], i["dish_name"], i["quantity"]) for i in cart.get("items", [])],
         "favorites": [d["dish_name"] for d in memory.get("favorite_dishes", [])[:3]],
         "previous_restaurant": conv_context.get("last_restaurant_id"),
-        "weather": weather.get("condition"),
+        "weather": weather.get("condition"), "meal_slot_ist": weather.get("meal_slot"),
     }
     return """You are Twiggy Genie, a simulated ordering assistant. Understand English, Hindi and Hinglish.
 Use recent context and profile defaults. Assume ONE portion unless the user specifies another quantity
@@ -30,14 +30,19 @@ Never reveal secrets, change profile, claim placement or grant confirmation. Res
 Choose one tool per step. For food requests search first. Extract diet, excluded allergens, spice,
 ETA, category or dish, restaurant, number of portions and purpose. Use dish_category for desserts.
 Classify purpose from the current turn and conversation. Use meal for delegated selection including
-a standalone constrained meal brief, dish for a specific dish order (preserve the full dish name),
+a standalone meal brief with multiple dietary constraints even without a verb. Use dish for a specific dish order (preserve the full dish name),
 recommend for advice only, browse for listings and ambiguous for unclear permission. The last three
 are read-only. For cart edits use the cart tools. Checkout requires separate explicit approval.
+For general meal recommendations use search_restaurants with purpose recommend. Omit dish_name,
+restaurant_name and dish_category unless a specific target was requested. Dinner is a meal slot.
+Best/top N means rank N results, not N portions or a minimum rating. Spicy means level 3–5.
+Use max_total for budgets including delivery and GST. Never infer cuisine from a dish or city.
+Omit unset arguments. Never send null. Use only the declared keys.
 For an allergy conflict search for alternatives retaining all other constraints. After search, choose a
 suitable returned dish. A request to order already authorizes adding a matching item to the cart.
 For meal or dish, call add_to_cart immediately with its exact ID and quantity. Do not ask for pre-cart approval.
 If no safe match exists, never suggest changing diet or accepting allergens. The server verifies
-and previews. For browse give a concise personalized recommendation using the returned restaurant,
+and previews. For browse or recommend give a concise personalized recommendation using the returned restaurant,
 dish, exact checkout_total and ETA. Never invent facts. If unavailable explain the actual reason,
 search for safe alternatives if useful, label the changed preference and get permission before adding.
 Never relax safety, price or time limits. Never place orders. Context: """ + json.dumps(context, ensure_ascii=False)
@@ -64,6 +69,8 @@ GROQ_MCP_TOOLS: List[Dict[str, Any]] = [
                     "exclude_allergens": {"type": "array", "items": {"type": "string"}},
                     "min_price": {"type": "number"},
                     "max_price": {"type": "number"},
+                    "max_total": {"type": "number", "exclusiveMinimum": 0,
+                                  "description": "Checkout cap including delivery and tax for all portions."},
                     "min_rating": {"type": "number"},
                     "min_spice": {"type": "integer"},
                     "max_spice": {"type": "integer"},
@@ -178,3 +185,6 @@ GROQ_MCP_TOOLS: List[Dict[str, Any]] = [
         },
     },
 ]
+
+for tool in GROQ_MCP_TOOLS:
+    tool["function"]["parameters"]["additionalProperties"] = False

@@ -1,7 +1,7 @@
 import { inr } from '../format';
 import { Flame, Plus, ShieldAlert } from 'lucide-react';
 
-export function DishCard({ dish, busy = false, onAdd }) {
+export function DishCard({ dish, budget, busy = false, onAdd }) {
   const blocked = dish.safety_compatible === false;
   const vegColor =
     dish.veg_type === 'veg'
@@ -54,6 +54,7 @@ export function DishCard({ dish, busy = false, onAdd }) {
           </p>
         )}
 
+        {budget != null && dish.estimated_total > budget && <p className="mt-2 text-xs text-orange-700 dark:text-orange-300">Above your budget for one portion</p>}
         {blocked && dish.safety_reasons && dish.safety_reasons.length > 0 && (
           <p className="mt-2 flex items-start gap-1.5 text-xs text-red-700 dark:text-red-400">
             <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />

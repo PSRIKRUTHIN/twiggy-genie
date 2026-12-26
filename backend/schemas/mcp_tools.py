@@ -114,6 +114,8 @@ class AddToCartInput(BaseModel):
 
     dish_id: str = Field(..., min_length=1, max_length=32)
     quantity: int = Field(default=1, ge=1, le=25)
+    replace_dish_id: Optional[str] = Field(default=None, min_length=1, max_length=32)
+    expected_version: Optional[int] = Field(default=None, ge=0)
     replace_other_restaurant: bool = False
 
 

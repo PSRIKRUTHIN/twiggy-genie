@@ -1,6 +1,6 @@
 import { inr } from '../format';
 import { Search, SlidersHorizontal } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { SUPPORTED_CITIES } from '../constants';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
@@ -10,7 +10,10 @@ export function RestaurantsPage({ onNavigate, onSelectRestaurant }) {
   const { token, user } = useAuth();
   const { notify } = useToast();
 
+  const sequence=useRef(0);
   const [city, setCity] = useState(user?.city || 'Bengaluru');
+  const [restaurantName,setRestaurantName] = useState('');
+  const [veg,setVeg] = useState(false);
   const [dishName, setDishName] = useState('');
   const [cuisine, setCuisine] = useState('');
   const [maxPrice, setMaxPrice] = useState('');
@@ -25,11 +28,14 @@ export function RestaurantsPage({ onNavigate, onSelectRestaurant }) {
 
   const loadRestaurants = useCallback(async () => {
     if (!token) return;
+    const request=++sequence.current;
     setLoading(true);
     setError(null);
     try {
       const res = await api.searchRestaurants(token, {
         city,
+        restaurant_name: restaurantName.trim() || undefined,
+        veg_only: veg || undefined,
         dish_name: dishName || undefined,
         cuisine: cuisine || undefined,
         max_price: maxPrice ? Number(maxPrice) : undefined,
@@ -40,19 +46,22 @@ export function RestaurantsPage({ onNavigate, onSelectRestaurant }) {
         open_only: openOnly,
         limit: 36,
       });
-      setResults(res.restaurants);
+      if(request===sequence.current)setResults(res.restaurants);
     } catch (err) {
+      if(request!==sequence.current)return;
       const msg = err instanceof Error ? err.message : 'Unable to fetch restaurants.';
       setError(msg);
       notify(msg, 'error');
     } finally {
-      setLoading(false);
+      if(request===sequence.current)setLoading(false);
     }
-  }, [token, city, dishName, cuisine, maxPrice, minRating, maxEta, minSpice, jainOnly, openOnly, notify]);
+  }, [token, city, restaurantName, veg, dishName, cuisine, maxPrice, minRating, maxEta, minSpice, jainOnly, openOnly, notify]);
 
   useEffect(() => {
     if (token) {
-      loadRestaurants();
+      const timer = setTimeout(loadRestaurants, 300);
+      const tracker=sequence;
+      return ()=>{tracker.current++;clearTimeout(timer);};
     }
   }, [token, loadRestaurants]);
 
@@ -88,6 +97,12 @@ export function RestaurantsPage({ onNavigate, onSelectRestaurant }) {
             {user.allergens.length > 0 ? ` · Excluding ${user.allergens.join(', ')}` : ''}
           </p>
         </div>
+        <input aria-label="Restaurant name" className="w-full sm:w-auto rounded-xl p-3 border dark:bg-stone-900" placeholder="Restaurant name" value={restaurantName} onChange={e=>setRestaurantName(e.target.value)}/>
+        <label><input type="checkbox" checked={veg} onChange={e=>setVeg(e.target.checked)}/> Vegetarian only</label>
+        <button className="text-sm font-semibold" onClick={()=>{
+          setRestaurantName('');setVeg(false);setDishName('');setCuisine('');setMaxPrice('');
+          setMinRating('');setMinSpice('');setMaxEta('');setJainOnly(false);setOpenOnly(true);setCity(user.city);
+        }}>Clear filters</button>
         <button
           onClick={loadRestaurants}
           className="inline-flex items-center gap-1.5 rounded-xl bg-stone-900 px-4 py-2 text-sm font-medium text-white hover:bg-orange-600 dark:bg-stone-100 dark:text-stone-900 cursor-pointer"
@@ -235,15 +250,16 @@ export function RestaurantsPage({ onNavigate, onSelectRestaurant }) {
                 </h2>
                 <p className="mt-1 text-xs text-stone-500 tabular-nums dark:text-stone-400">
                   {rest.is_open ? 'Open' : 'Closed'} · {rest.open_hours} ·{' '}
-                  {rest.estimated_eta_minutes ?? '—'} min ETA · {rest.distance_km ?? '—'} km
+                  {rest.estimated_eta_minutes ?? '—'} min fastest · {rest.distance_km?.toFixed(1) ?? '—'} km
                 </p>
               </div>
 
               {rest.matching_dishes && rest.matching_dishes.length > 0 && (
                 <p className="mt-4 border-t border-stone-100 pt-3 text-xs text-stone-600 dark:border-stone-800 dark:text-stone-400">
-                  Top match: {rest.matching_dishes[0].name} ({inr(rest.matching_dishes[0].estimated_total)} incl. fees)
+                  Top match: {rest.matching_dishes[0].name} ({inr(rest.matching_dishes[0].estimated_total)} incl. fees · {rest.matching_dishes[0].eta_minutes} min)
                 </p>
               )}
+              <span className="mt-3 font-semibold text-orange-700 dark:text-orange-300">View menu →</span>
             </button>
           ))}
         </div>

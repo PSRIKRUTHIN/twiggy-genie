@@ -5,6 +5,8 @@ import re
 from pydantic import ValidationError
 
 from backend.agents.constraints import search_filters
+from backend.agents.provider import arguments
+from backend.agents.catalogue import constrained_meal, requested_name
 from backend.agents.ordering import BROWSE, NUMBER, portion_count, rank
 from backend.schemas import mcp_tools as schemas
 from backend.services.categories import PATTERNS
@@ -61,7 +63,7 @@ def validated_pick(state):
     choices = options(state)
     if (plan.get("order") and plan.get("purpose") in {"meal", "dish"} and choices
             and not plan.get("server_lookup") and not state.get("search_reason")
-            and not state.get("current_cart", {}).get("items")
+            and (plan.get("replace_id") or not state.get("current_cart", {}).get("items"))
             and state.get("tool_loop_count", 0) + 3 <= state.get("max_tool_loops", 6)
             and all(t["status"] == "ok" and t["tool_name"] in {"search_restaurants", "get_menu"}
                     for t in state.get("tool_trace", []))):
@@ -70,9 +72,19 @@ def validated_pick(state):
     return stop(grounded_reply(state, ""))
 
 
+def meal_advice(text):
+    """An independent browsing brief can be searched without any item identifier."""
+    return bool(browsing(text)
+                and re.search(r"\b(?:breakfast|lunch|dinner|supper|meals?|food|khana|nashta|snacks?|weather|mausam|rainy|"
+                              r"baarish|barish|garmi|sardi|eat|right now|time|evening|morning|tonight|options|"
+                              r"something|recommend\w*|suggest\w*)\b|खाना|नाश्ता|मौसम", text, re.I)
+                and not GROUP.search(text)
+                and not re.search(r"\b(?:same|instead|again|usual|previous|those|them|that one|similar|last time|cart only)\b", text, re.I))
+
+
 def validate_call(state, call):
     name = call["name"]
-    args = json.loads(call["arguments"] or "{}")
+    args = arguments(call)
     if not isinstance(args, dict) or name not in INPUTS:
         raise ValueError("Unsupported tool")
     text = state["user_message"]
@@ -87,14 +99,63 @@ def validate_call(state, call):
             raise ValueError("Unknown category")
         count = re.search(rf"\bfor ({NUMBER})\b(?!\s*(?:min|rupees|rs|inr))|\b({NUMBER})\s+(?:portions?|plates?|servings?|people)\b", text.lower())
         leading = re.match(rf"^(?:please\s+)?(?:order|add|bring me|get me|send me)\s+({NUMBER})\s+", text.lower())
+        if not leading:
+            leading = re.match(rf"^({NUMBER})\s+(?:(?:veg|vegetarian|jain|mild|light) )?(?:meals?|plates?|lunches|dinners?)\b", text.lower())
         if count or leading:
             quantity = portion_count((count[1] or count[2]) if count else leading[1])
             if not 1 <= quantity <= 25:
                 return stop("How many portions would you like (1 to 25)?")
+        pair = re.search(r"\bfor (?:a )?(?:pair|couple)\b", text, re.I)
+        if pair and not count and not leading:
+            quantity = 2
+        if browsing(text) and not selection:
+            # A result count is independent of portions and the MCP candidate pool.
+            if not count and not leading and not pair:
+                quantity = 1
+            args["limit"] = 20
+            if meal_advice(text):
+                # Meal slots are ranking context, never literal menu text.
+                proposed = (args.get("dish_name") or "").strip().casefold()
+                if (proposed not in text.casefold() or re.fullmatch(
+                        r"(?:(?:suitable|vegetarian|veg|light|jain|spicy|mild|healthy) )?"
+                        r"(?:dinner|lunch|breakfast|supper|food|meal|khana|snack)s?(?: options?)?", proposed)):
+                    args.pop("dish_name", None)
+                args.pop("city", None)  # current text or authenticated profile supplies it
+            for key in ("restaurant_name", "cuisine"):
+                if args.get(key) and args[key].casefold() not in text.casefold():
+                    args.pop(key)
+            args.pop("dish_category", None)
+            if not re.search(r"\b(?:price per|per (?:item|dish|plate)|item price|each|between)\b", text, re.I):
+                args.pop("min_price", None)
+                args.pop("max_price", None)
+            if not re.search(r"\b(?:under|within|below|budget|max|limit|upto|up to|se kam|ke andar)\b|₹", text, re.I):
+                args.pop("max_total", None)
+            if state.get("detected_budget") is not None:
+                args["max_total"] = state["detected_budget"]
+            if not re.search(r"\b(?:minutes?|mins?|hours?)\b", text, re.I):
+                args.pop("max_eta_minutes", None)
+            if not re.search(r"\b(?:mild\w*|spicy|teekha|tikha|hot|spice (?:level )?\d)\b", text, re.I):
+                args.pop("min_spice", None)
+                args.pop("max_spice", None)
         for category, pattern in PATTERNS.items():
             if re.search(pattern, text, re.I):
                 args["dish_category"] = category
                 break
+        if args.get("dish_category") == "dessert" and re.fullmatch(r"desserts?|sweets?", args.get("dish_name") or "", re.I):
+            args.pop("dish_name")
+        if args.get("dish_category") == "dessert" and re.fullmatch(r"desserts?", args.get("cuisine") or "", re.I):
+            args.pop("cuisine")
+        if not selection and (args.get("dish_name") or not args.get("restaurant_name")):
+            target = requested_name(text, args.get("dish_name", ""))
+            if target is None:
+                return stop("Which one of the dishes would you like me to check first?")
+            if target:
+                args["dish_name"] = target
+        if not selection and not state.get("server_lookup") and constrained_meal(state):
+            purpose = "meal"
+        # Reconstruct explicit rating bounds in search_filters. Ranking alone has no floor.
+        if not selection:
+            args.pop("min_rating", None)
         prior = selection.get("args", {})
         if selection:
             # A model can broaden the kind of dish only for a read-only alternative.
@@ -116,14 +177,14 @@ def validate_call(state, call):
         explicit = re.match(r"^(?:please\s+)?(?:order|bring me|get me|send me|add)\s+", text.strip(), re.I)
         if explicit and purpose not in {"recommend", "ambiguous", "dish"} and not browse and not selection and not re.search(r"\b(if|whether|maybe|later|not|never)\b|\?", text, re.I):
             purpose = "fulfil"
-        meal = bool(re.search(r"\b(meal|lunch|dinner|breakfast|food|supper)\b", text, re.I))
+        meal = bool(re.search(r"\b(meals?|lunch|dinner|breakfast|food|supper|khana)\b", text, re.I))
         if purpose == "fulfil":
             purpose = "dish" if args.get("dish_name") else "meal"
         if (browse or conflict_reason(state) or re.search(
                 r"\b(if|whether|maybe|later|never|advice|thoughts|could try|should|would|can i|what|which|how|why)\b", text, re.I)
                 or GROUP.search(text) and not count and not leading and quantity == 1):
             purpose = "recommend" if re.search(r"\b(recommend|suggest)", text, re.I) else "browse"
-        if re.search(r"\b(no order|no cart|not yet|no purchase|no need to (?:order|add)|not ordering|just advice)\b", text, re.I):
+        if re.search(r"\b(no (?:order|cart|food|meal|jain|veg|vegetarian)|not yet|no purchase|no need to (?:order|add)|not ordering|just advice)\b", text, re.I):
             purpose = "browse"
         if purpose == "meal" and not (meal or args.get("dish_category") or args.get("restaurant_name")
                                       or args.get("dish_name") or re.search(
@@ -133,22 +194,24 @@ def validate_call(state, call):
             purpose = "ambiguous"
         updates["selection"] = {
             "purpose": purpose,
-            "quantity": quantity, "args": args, "light": False,
-            "meal": meal and not args.get("dish_category"),
+            "quantity": quantity, "args": args, "light": bool(re.search(r"\b(light|halka)\b", text, re.I)),
+            "meal": (meal or meal_advice(text)) and not args.get("dish_category"),
             "order": bool(purpose in {"meal", "dish"} and not browse and not state.get("search_reason")
                           and (not selection or selection["order"])),
         }
     elif name == "add_to_cart":
-        if conflict_reason(state) or not selection.get("order") or args.get("replace_other_restaurant") or state.get("search_reason"):
+        if ((not selection.get("reference") and conflict_reason(state))
+                or not selection.get("order") or state.get("search_reason")):
             return stop(grounded_reply(state, ""))
-        args["dish_id"] = resolve(args.get("dish_id"), [d for d, _ in options(state)[:8]])
-        selected = next(((d, total) for d, total in options(state)[:8] if d["id"] == args.get("dish_id")), None)
+        ranked = options(state)[:8]
+        args["dish_id"] = resolve(args.get("dish_id"), [d for d, _ in ranked])
+        selected = next(((d, total) for d, total in ranked if d["id"] == args.get("dish_id")), None)
         if not selected or args.get("quantity") != selection["quantity"]:
             readonly = {**state, "selection": {**selection, "order": False}}
             return stop("I couldn't verify that dish and quantity. " + grounded_reply(readonly, ""))
         dish, total = selected
         cart = state["current_cart"]
-        if cart.get("items"):
+        if cart.get("items") and not selection.get("replace_id"):
             return stop("Your cart already contains items. Would you like to review the cart first?")
         updates["verify_add"] = {
             "dish_id": dish["id"], "quantity": selection["quantity"], "total": total,
@@ -182,7 +245,8 @@ def decision(state, calls):
     try:
         return validate_call(state, calls[0])
     except (ValidationError, TypeError, ValueError, KeyError):
-        return stop("I couldn't verify the request. Which dish or cart item did you mean?")
+        return {**stop("I couldn't verify the request. Which dish or cart item did you mean?"),
+                "invalid_arguments": calls[0].get("name") in INPUTS}
 
 
 def matches_selection(expected, cart):
@@ -222,7 +286,7 @@ def observation(state, rows):
 
 
 def browsing(text):
-    return bool(BROWSE.search(text) or re.search(
+    return bool(BROWSE.search(text) or re.search(r"\b(what (?:should|can|could) i eat|kya khau|kya khaun|kya khana)\b", text, re.I) or re.search(r"दिखा|बताओ|सुझा|विकल्प|मत जोड़|नहीं जोड़", text) or re.search(
         r"\b(dikhao|batao|sujhao|maybe|unsure|compare|comparison|menu|prices?|information|show|list|don.t|do not|just looking|sirf|mat karo|only show)\b",
         text, re.I))
 
@@ -238,7 +302,7 @@ def searchable(text):
     if GROUP.search(text) or re.search(r"\b(what is|explain|define|why|previous|same as|again)\b", text, re.I):
         return False
     filters = search_filters(text, {})
-    return bool(re.match(r"^(?:please )?(?:order|add|bring me|get me|send me)\s+", text, re.I)
+    return bool(meal_advice(text) or re.match(r"^(?:please )?(?:order|add|bring me|get me|send me)\s+", text, re.I)
                 or DISH.search(text) or CUISINE.search(text) or set(filters) - {"open_only", "city"} or
                 any(re.search(pattern, text, re.I) for pattern in PATTERNS.values()) or
                 re.search(r"\b(breakfast|meal|dinner|lunch|supper|food|khana|nashta|"
@@ -264,7 +328,7 @@ def required_search(state):
     qty = re.search(rf"\b({NUMBER})\s+(?:portions?|people|servings?|plates?)\b|\bfor ({NUMBER})\b", text.lower())
     if qty:
         args["portions"] = portion_count(qty[1] or qty[2])
-    update = decision(state, [{"name": "search_restaurants", "arguments": json.dumps(args), "id": "required_search"}])
+    update = decision({**state, "server_lookup": True}, [{"name": "search_restaurants", "arguments": json.dumps(args), "id": "required_search"}])
     if update.get("selection"):
         # A broad lookup cannot infer a specific dish or permission to add it.
         plan = update["selection"]
@@ -295,6 +359,19 @@ def completion_hint(state):
                 "Default to one portion. Use browse unless the user clearly delegated fulfilment.")
 
 
+def describe(state, dish, total, qty):
+    from backend.services.eta import calculate_delivery_fee, calculate_taxes
+    subtotal = qty * dish["price"]
+    fee = calculate_delivery_fee(dish["distance_km"], subtotal)
+    cap = state.get("active_budget_limit")
+    remaining = f", INR {cap-total:.2f} left" if cap is not None else ""
+    diet = "Jain-compatible" if dish["jain_friendly"] else dish["veg_type"]
+    listed = ", ".join(dish.get("allergens") or []) or "none listed"
+    return (f"{qty} x {dish['name']} from {dish['restaurant_name']} (INR {total:.2f} including fees and tax, "
+            f"{dish['eta_minutes']} min). {diet}, allergens: {listed}, spice {dish['spice_level']}/5, "
+            f"rating {dish['rating']}/5. Food {subtotal:.2f} + delivery {fee:.2f} + GST {calculate_taxes(subtotal):.2f}{remaining}.")
+
+
 def grounded_reply(state, text):
     """Only catalogue data can supply dish suggestions, totals or alternatives."""
     reason = state.get("search_reason")
@@ -306,17 +383,20 @@ def grounded_reply(state, text):
             " Would you like to try another dish within your dietary restrictions and budget?")
     if state.get("selection"):
         choices = options(state)[:8]
+        if not choices and reason:
+            return reason + " I found no verified alternative."
         if not choices:
             return "I couldn't verify a match for all your constraints. Would you like to try a different dish?"
-        chosen = [(d, total) for d, total in choices if d["name"].casefold() in text.casefold()]
-        chosen = chosen or choices[:3]
+        chosen = choices[:3]
         qty = state["selection"]["quantity"]
-        lines = [f"{qty} x {d['name']} from {d['restaurant_name']} (INR {total:.2f} including fees and tax, "
-                 f"{d['eta_minutes']} min)" for d, total in chosen[:3]]
+        lines = [describe(state, d, total, qty) for d, total in chosen[:3]]
         if reason:
-            return reason + " Verified alternative: " + "\n".join(lines)
+            change = " If you want a different category instead: " if state["selection"].get("alternative") else " Verified alternative: "
+            return reason + change + "\n".join(lines)
         if state["selection"]["order"]:
             return "I found a match but couldn't complete the cart update. Your cart is unchanged.\n" + lines[0]
+        if state.get("language") == "Roman Hinglish":
+            return "Aapke filters ke hisaab se: " + "\n".join(lines) + "\nKaunsa chahiye?"
         return "I recommend " + "\n".join(lines) + "\nWould you like one of these?"
     if text.strip() in {"Which city are you in?", "Which dish would you like?", "How many people is this for?"}:
         return text.strip()

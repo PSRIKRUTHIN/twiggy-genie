@@ -68,6 +68,8 @@ def create_app() -> FastAPI:
         allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
         allow_headers=[
             "Authorization",
+            "X-Twiggy-Session",
+            "X-Twiggy-User",
             "Content-Type",
             "Accept",
             "Mcp-Session-Id",

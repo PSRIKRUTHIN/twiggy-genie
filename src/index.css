@@ -23,6 +23,16 @@
 }
 
 @layer base {
+  :focus-visible { outline: 3px solid #ea580c !important; outline-offset: 3px; }
+  button:not(:disabled), summary { cursor: pointer; }
+  table { font-variant-numeric: tabular-nums; }
+  th, td { white-space: nowrap; text-align: right; }
+  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+  @media (max-width: 768px) {
+    button, select, input:not([type="checkbox"]) { min-height: 42px; }
+    input,select { max-width: 100%; }
+  }
+
   html {
     font-family: var(--font-sans);
     scroll-behavior: smooth;

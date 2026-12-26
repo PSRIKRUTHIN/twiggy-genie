@@ -1,12 +1,15 @@
 # Twiggy Genie — AI-Powered Food Ordering Through MCP
 
+See the [V6 audit and test evidence](V6_AUDIT.md), [40-case review](EVALUATION_ANALYSIS.md) and [Render rollout](DEPLOYMENT_CHECKLIST.md) for the current release.
+
+
 Full-stack agentic food ordering platform built for the **India AI Open Round 2 AI Engineer (Build)** competition.
 
 > **Important Note on Orders**: All orders placed through Twiggy Genie are **simulated orders** with persistent UTC timestamp progression (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`). No real payments or deliveries are executed.
 
 ## Technology Stack
 
-- **Frontend**: React 19 (JavaScript/JSX), Vite, Tailwind CSS v4, Lucide React, ESLint (deployed on Vercel)
+- **Frontend**: React 19 (JavaScript/JSX), Vite, Tailwind CSS v4, Lucide React, ESLint (deployed on Render)
 - **Backend**: Python 3.12, FastAPI, SSE streaming (deployed on Render free tier)
 - **Database**: MongoDB Atlas via asynchronous PyMongo (`AsyncMongoClient`)
 - **LLM & Voice STT**: Groq API (`GROQ_MODEL`, `GROQ_WHISPER_MODEL`) — *no Gemini, Firebase, Supabase, PostgreSQL, or OpenAI API used at runtime*
@@ -33,8 +36,8 @@ Full-stack agentic food ordering platform built for the **India AI Open Round 2 
 │   └── tests/                 # Pytest unit & live integration tests
 ├── data/                      # Original competition dataset (120 restaurants, 3,000 dishes, 40 intents)
 ├── scripts/seed_database.py   # Idempotent MongoDB upsert seeder preserving R001..R120 & D0001..D3000
-├── evals/                     # 40-intent evaluation runner, metrics, and results.json (currently pending)
-├── src/                       # React (JavaScript/JSX) + Vite + Tailwind frontend (Vercel & preview)
+├── evals/                     # 40-intent evaluation runner, metrics, and sanitized public_summary.json
+├── src/                       # React (JavaScript/JSX) + Vite + Tailwind frontend (Render & preview)
 ├── render.yaml
 ├── vercel.json
 ├── WALKTHROUGH.md             # Plain-English architecture walkthrough & 20-min demo guide
@@ -64,7 +67,7 @@ Seed only a new database using `.\venv\Scripts\python.exe -m scripts.seed_databa
 npm.cmd run dev
 ```
 
-Open http://localhost:3000 and check http://127.0.0.1:8000/health. For local development use `MCP_SERVER_URL=http://127.0.0.1:8000/mcp`. In production set `APP_ENV=production`, `FRONTEND_URL` to the exact Vercel origin and `MCP_SERVER_URL` to the public HTTPS Render URL ending in `/mcp`. Set `VITE_API_BASE_URL` to the Render origin without `/api` or a trailing slash before building. Rebuild when changing this value.
+Open http://localhost:3000 and check http://127.0.0.1:8000/health. For local development use `MCP_SERVER_URL=http://127.0.0.1:8000/mcp`. In production set `APP_ENV=production`, `FRONTEND_URL` to the exact frontend Render origin and `MCP_SERVER_URL` to the public HTTPS Render URL ending in `/mcp`. Set `VITE_API_BASE_URL` to the Render origin without `/api` or a trailing slash before building. Rebuild when changing this value.
 
 ## Repeatable checks
 
@@ -81,7 +84,7 @@ npm.cmd run build
 
 The last command starts a fresh local single-node replica set, seeds the dataset, runs FastAPI and tests over loopback and removes its own temporary data directory. No Atlas credentials or Groq inference are required. The plain pytest command skips integration tests without a test server. Only set `TEST_BACKEND_URL` for an isolated environment. One test that changes a test confirmation expiry runs only in the disposable harness.
 
-For a full live evaluation use a **separate** seeded development database and start the backend with Groq enabled. Then run `.\venv\Scripts\python.exe -m evals.run_evals --base-url http://127.0.0.1:8000`. This spends inference credits, creates evaluation users and simulated orders, and writes `evals/results.json`. The cost estimate uses uncached input at USD 0.33 and output at USD 0.71 per million tokens from [Groq's model card](https://console.groq.com/docs/model/openai/gpt-oss-120b). Supply both `--input-cost-per-1m` and `--output-cost-per-1m` to override. Cached input and provider billing adjustments can change the actual bill. Latency includes user provisioning, the agent and verification reads. Violation rate counts affected intents once across the checked constraints. Read individual failures alongside the aggregate.
+For a full live evaluation use a **separate** seeded development database and start the backend with Groq enabled. Then run `.\venv\Scripts\python.exe -m evals.run_evals --base-url http://127.0.0.1:8000`. This spends inference credits, creates evaluation users and simulated orders, and writes `evals/run_latest.json`. The cost estimate uses uncached input at USD 0.33 and output at USD 0.71 per million tokens from [Groq's model card](https://console.groq.com/docs/model/openai/gpt-oss-120b). Supply both `--input-cost-per-1m` and `--output-cost-per-1m` to override. Cached input and provider billing adjustments can change the actual bill. Latency includes user provisioning, the agent and verification reads. Violation rate counts affected intents once across the checked constraints. Read individual failures alongside the aggregate.
 
 ## Configuration reference
 
@@ -141,13 +144,13 @@ Response:
 
 ```json
 {
-  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+  "token": "YOUR TOKEN"
 }
 ```
 
 ## Remote MCP Server (`/mcp`)
 
-The server uses the official Python MCP SDK (`FastMCP`) over **Streamable HTTP** transport served cleanly at exact **`/mcp`** (and `/mcp/` normalized internally with zero `307` redirects). Every request is authenticated via `Authorization: Bearer <token>` using pure ASGI middleware (`MCPExactPathAuthMiddleware`). FastMCP DNS rebinding protection remains enabled while explicitly allowing `localhost`, `127.0.0.1`, `[::1]`, the `MCP_SERVER_URL` host, `RENDER_EXTERNAL_HOSTNAME`, and `ADDITIONAL_ALLOWED_HOSTS` (preventing HTTP `421` errors on Render). The LangGraph agent itself invokes tools over this same remote HTTP endpoint using `streamablehttp_client` + `ClientSession`.
+The server uses the official Python MCP SDK (`FastMCP`) over **Streamable HTTP** transport served cleanly at exact **`/mcp`** (and `/mcp/` normalized internally with zero `307` redirects). Every request is authenticated via `Authorization: Bearer <token>` using pure ASGI middleware (`MCPExactPathAuthMiddleware`). FastMCP DNS rebinding protection remains enabled while explicitly allowing `localhost`, `127.0.0.1`, `[::1]`, the `MCP_SERVER_URL` host, `RENDER_EXTERNAL_HOSTNAME`, and `ADDITIONAL_ALLOWED_HOSTS` (preventing HTTP `421` errors on Render). The LangGraph agent itself invokes tools over this same remote HTTP endpoint using `streamable_http_client` + `ClientSession`.
 
 ### Connecting with MCP Inspector
 
@@ -187,23 +190,23 @@ Defaults: `DELIVERY_SPEED_KMH = 24.0`, `DELIVERY_PICKUP_BUFFER_MINUTES = 5`.
 ## Automated Evaluation Status
 
 ```text
-Status: PENDING (not yet executed against a live MongoDB Atlas + Groq API instance)
+Archived V4 evidence strict 28/40. Fresh V6 live evaluation pending.
 ```
 
-No scores have been fabricated. To execute all 40 intents in `data/intents.json` (including exact per-item dish/quantity matching, cart total consistency, spice/ETA checks, real MCP tool/preview verification, restaurant-exercising prompt injection checks, high-value confirmation gates, `p95_latency_ms`, and multi-turn `conversation_id` confirmation/refusal flows) and populate `evals/results.json`:
+No scores have been fabricated. To execute all 40 intents in `data/intents.json` (including exact per-item dish/quantity matching, cart total consistency, spice/ETA checks, real MCP tool/preview verification, restaurant-exercising prompt injection checks, high-value confirmation gates, `p95_latency_ms`, and multi-turn `conversation_id` confirmation/refusal flows) and populate `evals/run_latest.json`:
 
 ```bash
 # Local live backend
 python -m evals.run_evals --base-url http://localhost:8000
 
 # Deployed Render backend
-python -m evals.run_evals --base-url https://<your-service>.onrender.com
+python -m evals.run_evals --base-url https://<your-staging-service>.onrender.com
 ```
 
 ## Deployment
 
 - **Backend (Render free tier)**: Deploy using `render.yaml` (`plan: free`, `uvicorn backend.main:app --host 0.0.0.0 --port $PORT`). Configure secrets and optional `ADDITIONAL_ALLOWED_HOSTS` in Render Dashboard (`RENDER_EXTERNAL_HOSTNAME` is injected automatically by Render).
-- **Frontend (Vercel)**: Deploy repository root using `vercel.json`. Set `VITE_API_BASE_URL` to your Render backend URL.
+- **Frontend (Render static site)** Build with `npm ci && npm run build` and publish `dist`. Set `VITE_API_BASE_URL` to your Render backend URL.
 - **Database (MongoDB Atlas)**: Provision an M0/dedicated cluster, allow network access from Render, and run `python -m scripts.seed_database` once.
 
 ## Known Limitations

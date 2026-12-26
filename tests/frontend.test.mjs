@@ -120,3 +120,71 @@ test('order preview rendering', async t => {
     assert.match(render({ ...high, requires_high_value_confirm: true }), /button[^>]*disabled=/);
   });
 });
+
+import { filterMenu, venueLabel } from '../src/groupMenu.js';
+
+test('group menu combines search, diet and compatibility without changing the catalogue', () => {
+  const menu = [
+    {name:'Rice',price:80,safety_compatible:false,veg_type:'veg',rating:5},
+    {name:'Rice bowl',price:150,safety_compatible:true,veg_type:'veg',jain_friendly:true,rating:4},
+    {name:'Lemon rice',price:110,safety_compatible:true,veg_type:'veg',rating:3},
+    {name:'Egg rice',price:100,safety_compatible:true,veg_type:'egg',rating:4}
+  ];
+  assert.deepEqual(filterMenu(menu,'RICE','veg',true,'low').map(d=>d.price),[110,150]);
+  assert.equal(filterMenu(menu,'','jain',true,'rating').length,1);
+  assert.equal(filterMenu(menu,'','',false,'high').length,4);
+  assert.equal(menu[0].price,80);
+  assert.match(venueLabel({name:'Venue',city:'Delhi',rating:4,is_open:false}),/Closed/);
+});
+
+test('group edits send no participant identity and never replay on network errors',async t=>{
+  const {api}=await import('../src/services/api.js');
+  const fetch=t.mock.method(globalThis,'fetch',async(path,opts)=>{
+    assert.match(path,/groups\/group\/items\/dish$/);
+    assert.equal(opts.method,'PATCH');
+    assert.deepEqual(JSON.parse(opts.body),{quantity:0});
+    throw new Error('offline');
+  });
+  await assert.rejects(api.editGroupItem('local','group','dish',0),/Connection lost/);
+  assert.equal(fetch.mock.callCount(),1);
+});
+
+test('voice errors do not reveal provider details or resubmit audio',async t=>{
+  const {api}=await import('../src/services/api.js');
+  const fetch=t.mock.method(globalThis,'fetch',async()=>Response.json({detail:'private upstream detail'},{status:502}));
+  await assert.rejects(api.transcribeVoice('local',new Blob(['voice'])),/Service unavailable/);
+  assert.equal(fetch.mock.callCount(),1);
+});
+
+import {restoreAccount} from '../src/session.js';
+
+test('session startup retries a cold server and restores the cart for the same account', async()=>{
+  let calls=0;
+  const result=await restoreAccount({
+    session:async()=>{if(++calls===1)throw {status:503};return {id:'a'};},
+    getCart:async session=>({user_id:session.userId,item_count:2})
+  },new AbortController().signal);
+  assert.equal(result.cart.item_count,2);
+  assert.deepEqual(result.token,{userId:'a'});
+  assert.equal(calls,2);
+});
+
+test('only 401 ends a restored session, unavailable startup can be retried', async()=>{
+  const signal=new AbortController().signal;
+  assert.equal(await restoreAccount({session:async()=>{throw {status:401};}},signal),null);
+  await assert.rejects(restoreAccount({session:async()=>{throw new Error('offline');}},signal,1),/offline/);
+  await assert.rejects(restoreAccount({session:async()=>({id:'a'}),getCart:async()=>({user_id:'b'})},signal,1),/changed/);
+});
+
+test('browser requests use credentials and a custom header without JS bearer tokens',async t=>{
+  const {api}=await import('../src/services/api.js');
+  t.mock.method(globalThis,'fetch',async(path,opts)=>{
+    assert.equal(opts.credentials,'include');
+    assert.equal(opts.headers.get('X-Twiggy-Session'),'browser');
+    assert.equal(opts.headers.get('Authorization'),null);
+    return Response.json({});
+  });
+  await api.session();
+  await api.getCart({userId:'example'});
+  await api.logout({userId:'example'});
+});

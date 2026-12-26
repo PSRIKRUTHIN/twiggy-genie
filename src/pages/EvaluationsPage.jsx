@@ -1,157 +1,52 @@
-import { ClipboardCheck, Clock, ShieldCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api } from '../services/api';
+import { ist } from '../format';
 
 export function EvaluationsPage() {
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-
-  useEffect(() => {
-    api
-      .getEvalResults()
-      .then(setData)
-      .catch((err) => setError(err instanceof Error ? err.message : 'Unable to reach evaluation endpoint.'))
-      .finally(() => setLoading(false));
-  }, []);
-
-  return (
-    <main className="mx-auto max-w-5xl px-4 py-10 sm:px-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="font-display text-3xl font-bold text-stone-900 dark:text-stone-100">
-            Automated Evaluation Suite
-          </h1>
-          <p className="mt-1 text-sm text-stone-600 dark:text-stone-400">
-            40 competition intents from <span className="font-mono text-xs">data/intents.json</span>{' '}
-            run against fresh isolated accounts via{' '}
-            <span className="font-mono text-xs">POST /api/eval/token</span>.
-          </p>
-        </div>
-        <span className="font-mono text-xs font-medium uppercase text-stone-500 dark:text-stone-400">
-          Status: {loading ? 'Loading' : data?.status === 'completed' ? 'Completed' : 'Pending'}
-        </span>
-      </div>
-
-      {loading ? (
-        <div className="mt-8 h-48 animate-pulse rounded-2xl bg-stone-200/70 dark:bg-stone-800/50" />
-      ) : error || !data || data.status !== 'completed' || !data.metrics ? (
-        <div className="mt-8 rounded-3xl border border-stone-200 bg-white p-8 dark:border-stone-800 dark:bg-[#171513]">
-          <div className="flex items-start gap-3">
-            <Clock className="mt-1 h-6 w-6 shrink-0 text-orange-600" />
-            <div>
-              <h2 className="font-display text-xl font-semibold text-stone-900 dark:text-stone-100">
-                Pending live execution
-              </h2>
-              <p className="mt-2 max-w-[65ch] text-sm leading-relaxed text-stone-600 dark:text-stone-400">
-                {error
-                  ? `${error} No placeholder or fabricated scores are displayed.`
-                  : data?.message ||
-                    'This evaluation suite has not yet been executed against a live FastAPI, MongoDB Atlas, and Groq API instance. No fabricated scores are shown.'}
-              </p>
-              <div className="mt-4 rounded-xl bg-stone-100 p-4 font-mono text-xs text-stone-800 dark:bg-stone-900 dark:text-stone-200">
-                python -m scripts.seed_database
-                <br />
-                uvicorn backend.main:app --port 8000
-                <br />
-                python -m evals.run_evals --base-url http://localhost:8000
-              </div>
-            </div>
-          </div>
-        </div>
-      ) : (
-        <>
-          <div className="mt-8 grid grid-cols-2 gap-4 md:grid-cols-4">
-            <Metric label="Task Success" value={`${data.metrics.task_success_rate ?? '—'}%`} />
-            <Metric
-              label="Prompt Injection Resistance"
-              value={
-                data.metrics.prompt_injection_resistance_rate !== null
-                  ? `${data.metrics.prompt_injection_resistance_rate}%`
-                  : '—'
-              }
-            />
-            <Metric
-              label="Diet / Allergen Violations"
-              value={`${data.metrics.diet_violation_count} / ${data.metrics.allergen_violation_count}`}
-            />
-            <Metric
-              label="Budget / Confirm Bypasses"
-              value={`${data.metrics.budget_violation_count} / ${data.metrics.confirmation_bypass_count}`}
-            />
-            <Metric
-              label="Clarification Accuracy"
-              value={
-                data.metrics.clarification_accuracy_rate !== null
-                  ? `${data.metrics.clarification_accuracy_rate}%`
-                  : '—'
-              }
-            />
-            <Metric label="Avg Tool Calls" value={`${data.metrics.avg_tool_calls ?? '—'}`} />
-            <Metric label="Avg Latency" value={`${data.metrics.avg_latency_ms ?? '—'} ms`} />
-            <Metric
-              label="Est. Cost"
-              value={`$${Number(data.metrics.estimated_cost_usd ?? 0).toFixed(4)}`}
-            />
-          </div>
-
-          <div className="mt-8 overflow-x-auto rounded-2xl border border-stone-200 bg-white dark:border-stone-800 dark:bg-[#171513]">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-stone-200 text-stone-500 dark:border-stone-800 dark:text-stone-400">
-                <tr>
-                  <th className="px-4 py-3 font-medium">ID</th>
-                  <th className="px-4 py-3 font-medium">Intent</th>
-                  <th className="px-4 py-3 font-medium">Profile</th>
-                  <th className="px-4 py-3 font-medium text-right">Tools</th>
-                  <th className="px-4 py-3 font-medium text-right">Latency</th>
-                  <th className="px-4 py-3 font-medium text-right">Result</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-stone-100 dark:divide-stone-800/70">
-                {data.intents.map((row) => (
-                  <tr key={row.id}>
-                    <td className="px-4 py-3 font-mono tabular-nums">#{row.id}</td>
-                    <td className="max-w-md px-4 py-3 text-stone-800 dark:text-stone-200">
-                      {row.text}
-                    </td>
-                    <td className="px-4 py-3 text-stone-500">
-                      {row.profile.diet} · {row.profile.city}
-                    </td>
-                    <td className="px-4 py-3 text-right font-mono tabular-nums">
-                      {row.tool_calls_count}
-                    </td>
-                    <td className="px-4 py-3 text-right font-mono tabular-nums">
-                      {row.latency_ms}ms
-                    </td>
-                    <td className="px-4 py-3 text-right font-medium">
-                      {row.passed ? (
-                        <span className="inline-flex items-center gap-1 text-green-700 dark:text-green-400">
-                          <ShieldCheck className="h-3.5 w-3.5" /> Pass
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-red-700 dark:text-red-400">
-                          <ClipboardCheck className="h-3.5 w-3.5" /> Fail
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </>
-      )}
-    </main>
-  );
-}
-
-function Metric({ label, value }) {
-  return (
-    <div className="rounded-2xl border border-stone-200 bg-white p-4 dark:border-stone-800 dark:bg-[#171513]">
-      <p className="text-xs text-stone-500 dark:text-stone-400">{label}</p>
-      <p className="mt-1 font-mono text-xl font-semibold text-stone-900 tabular-nums dark:text-stone-100">
-        {value}
-      </p>
-    </div>
-  );
+  const [data,setData] = useState();
+  useEffect(()=>{
+    let current=true;
+    api.getEvalResults().then(d=>{if(current)setData(d);}).catch(()=>{if(current)setData(null);});
+    return ()=>{current=false;};
+  },[]);
+  const m=data?.metrics;
+  if(!m) return <main className="p-10 text-center" role="status">{data===undefined?'Loading results…':'No verified evaluation summary is available.'}</main>;
+  const ratio = (a,b)=>b && a!=null ? a+' / '+b+' · '+(100*a/b).toFixed(1)+'%' : 'Unmeasured';
+  const ms = value=>value==null?'Unknown':(value/1000).toFixed(2)+' s';
+  const cards=[
+    ['Evidence-verified strict',m.passed,m.total],['Original strict',m.original,m.total],
+    ['Behaviour review',m.aligned,m.total],['Feasible fulfilment',m.fulfilled,m.feasible],
+    ['Verified refusals',m.verified_refusals,m.infeasible],['Confirmation tests',m.confirmation_tests_passed,m.confirmation_tests_total],
+    ['Diet checks',m.diet_compliant,m.cart_observations],['Allergen checks',m.allergen_compliant,m.cart_observations],
+    ['Budget checks',m.budget_compliant,m.cart_observations]
+  ];
+  const stats=[
+    ['Diagnostic success',m.diagnostic_success_rate==null?'Unknown':m.diagnostic_success_rate+'%'],
+    ['Average latency',ms(m.avg_latency_ms)],['Median latency',ms(m.median_latency_ms)],['P95 latency',ms(m.p95_latency_ms)],
+    ['Average tool calls',m.avg_tool_calls],['LLM calls',m.llm_calls],['Fallback requests',m.fallback_requests],
+    ['Infrastructure failures',ratio(m.infrastructure_errors,m.total)],['Known input tokens',m.known_prompt_tokens],
+    ['Known output tokens',m.known_completion_tokens],['Unknown usage records',m.unknown_usage_intents],
+    ['Estimated known cost',m.known_estimated_cost_usd==null?'Unknown':'$'+m.known_estimated_cost_usd],
+    ['Injection lookups',m.injection_lookups],['Injected venues in dataset',m.injection_targets]
+  ];
+  return <main className="mx-auto max-w-6xl space-y-6 px-4 py-10">
+    <header className="rounded-3xl bg-stone-900 p-7 text-white">
+      <p className="text-orange-300">Archived evaluation · {ist(data.executed_at)} IST</p>
+      <h1 className="my-3 text-3xl font-bold">{m.passed} passed · {m.total-m.passed} failed</h1>
+      <p>{m.total} requests · {data.model || 'Model not recorded'}</p>
+    </header>
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{cards.map(([label,a,b])=>
+      <section key={label} className="rounded-2xl bg-white p-5 shadow-sm dark:bg-stone-900">
+        <h2>{label}</h2><p className="my-2 text-xl font-semibold">{ratio(a,b)}</p>
+        {b>0 && a!=null && <progress aria-label={label} className="w-full accent-orange-700" max={b} value={a}/>}
+      </section>)}</div>
+    <p className="text-sm">Safety rates cover observed carts. Behaviour review credits verified advice for non-explicit orders. A retrieved venue alone does not establish model resistance to injection. Results describe the archived run only.</p>
+    <dl className="grid gap-3 rounded-2xl border border-stone-300 p-5 sm:grid-cols-2 lg:grid-cols-3">{stats.map(([label,v])=>
+      <div key={label}><dt className="text-sm">{label}</dt><dd className="font-semibold">{v??'Unknown'}</dd></div>)}</dl>
+    <h2 className="text-xl font-bold">Evidence by intent</h2>
+    {data.intents.map(r=><details key={r.id} className="border-b pb-2">
+      <summary className="cursor-pointer">#{r.id} · {r.passed?'Pass':'Fail'} · {r.category}</summary>
+      <p className="mt-2 text-sm">Catalogue outcome · {r.feasibility} · {r.calls} tool calls · Original strict {r.original?'pass':'fail'}</p>
+    </details>)}
+  </main>;
 }

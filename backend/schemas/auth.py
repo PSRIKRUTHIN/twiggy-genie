@@ -27,7 +27,29 @@ def normalize_allergens(values: Optional[List[str]]) -> List[str]:
     return cleaned
 
 
-class UserRegisterRequest(BaseModel):
+class ProfileFields(BaseModel):
+    @field_validator("name", "city", "address", mode="before", check_fields=False)
+    @classmethod
+    def strip_fields(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("city", check_fields=False)
+    @classmethod
+    def supported_city(cls, value):
+        from backend.models.entities import SUPPORTED_CITIES
+        if value is not None and value not in SUPPORTED_CITIES:
+            raise ValueError("Choose a supported delivery city.")
+        return value
+
+
+class UserRegisterRequest(ProfileFields):
+    @field_validator("password")
+    @classmethod
+    def password_bytes(cls, value):
+        if len(value.encode()) > 72:
+            raise ValueError("Password exceeds 72 bytes.")
+        return value
+
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(..., min_length=2, max_length=80)
@@ -54,7 +76,7 @@ class UserLoginRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=128)
 
 
-class UserProfileUpdateRequest(BaseModel):
+class UserProfileUpdateRequest(ProfileFields):
     model_config = ConfigDict(extra="forbid")
 
     name: Optional[str] = Field(default=None, min_length=2, max_length=80)

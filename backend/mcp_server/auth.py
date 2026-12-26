@@ -33,8 +33,8 @@ async def resolve_user_from_token(token: str) -> Dict[str, Any]:
     user_id = payload["sub"]
     db = get_database()
     user = await db.users.find_one({"id": user_id}, {"password_hash": 0})
-    if not user:
-        raise AuthenticationError("User account associated with token no longer exists.")
+    if not user or (payload.get("jti") and await db.revocations.find_one({"_id": payload["jti"]})):
+        raise AuthenticationError("Session expired. Sign in again.")
     return user
 
 

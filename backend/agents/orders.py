@@ -7,6 +7,8 @@ def resolve_order(orders, intent, text, language):
     active = [o for o in orders if o["status"] not in {"DELIVERED", "CANCELLED"}]
     explicit = re.search(r"\bORD-[A-Z0-9-]+\b", text, re.I)
     choices = active or orders[:1]
+    if re.search(r"\blatest\b", text, re.I):
+        choices = orders[:1]
     if explicit:
         choices = [o for o in orders if o["id"] == explicit[0].upper()]
     if len(choices) != 1:

@@ -148,6 +148,8 @@ async def get_menu(
 async def add_to_cart(
     dish_id: Annotated[str, Field(min_length=1, max_length=32)],
     quantity: Annotated[int, Field(ge=1, le=25)] = 1,
+    replace_dish_id: Optional[str] = None,
+    expected_version: Optional[int] = None,
     replace_other_restaurant: bool = False,
 ) -> AddToCartOutput:
     return await exec_add_to_cart(
@@ -155,6 +157,7 @@ async def add_to_cart(
         get_authenticated_mcp_user(),
         dish_id=dish_id,
         quantity=quantity,
+        replace_dish_id=replace_dish_id, expected_version=expected_version,
         replace_other_restaurant=replace_other_restaurant,
     )
 

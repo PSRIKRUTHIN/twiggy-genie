@@ -6,13 +6,15 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Request, Response
+from backend.services.browser_session import check_browser, set_session
 from pymongo.errors import DuplicateKeyError
 
 from backend.config import get_settings
 from backend.database import get_database
 from backend.models.entities import CITY_DEFAULT_COORDS
-from backend.routes.deps import get_current_user
+from backend.routes.deps import get_current_user, get_bearer_token
+from backend.services.security import decode_access_token
 from backend.schemas.auth import (
     AuthTokenResponse,
     EvalTokenRequest,
@@ -92,6 +94,40 @@ async def login(payload: UserLoginRequest) -> AuthTokenResponse:
     return AuthTokenResponse(access_token=token, user=_to_profile(user))
 
 
+@router.post("/auth/browser/login", response_model=UserProfileResponse)
+async def browser_login(payload: UserLoginRequest, request: Request, response: Response):
+    check_browser(request)
+    result = await login(payload)
+    set_session(response, result.access_token)
+    return result.user
+
+
+@router.post("/auth/browser/register", response_model=UserProfileResponse, status_code=201)
+async def browser_register(payload: UserRegisterRequest, request: Request, response: Response):
+    check_browser(request)
+    result = await register(payload)
+    set_session(response, result.access_token)
+    return result.user
+
+
+@router.get("/auth/session", response_model=UserProfileResponse)
+async def restore_session(response: Response, user=Depends(get_current_user)):
+    response.headers["Cache-Control"] = "no-store"
+    return _to_profile(user)
+
+
+@router.post("/auth/logout")
+async def logout(request: Request, response: Response, user=Depends(get_current_user), token=Depends(get_bearer_token)):
+    claims = decode_access_token(token)
+    if claims.get("jti"):
+        await get_database().revocations.update_one(
+            {"_id": claims["jti"]}, {"$set": {"expires": datetime.fromtimestamp(claims["exp"], timezone.utc)}},
+            upsert=True)
+    if "authorization" not in request.headers:
+        set_session(response)
+    return {"signed_out": True}
+
+
 @router.get("/profile", response_model=UserProfileResponse)
 async def get_profile(user: Dict[str, Any] = Depends(get_current_user)) -> UserProfileResponse:
     return _to_profile(user)
@@ -122,8 +158,8 @@ async def update_profile(
         updates["diet"] = payload.diet.value
     if payload.allergens is not None:
         updates["allergens"] = payload.allergens
-    if payload.default_budget is not None:
-        updates["default_budget"] = float(payload.default_budget)
+    if "default_budget" in payload.model_fields_set:
+        updates["default_budget"] = payload.default_budget
 
     if updates:
         safety_fields = {"address", "city", "lat", "lng", "diet", "allergens", "default_budget"}

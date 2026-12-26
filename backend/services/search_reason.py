@@ -22,7 +22,7 @@ async def explain_empty(db, user, filters):
     rows = [d for d in rows if target in d["name"].casefold() and matches_category(d, filters.get("dish_category"))]
     if not rows:
         label = filters.get("dish_category") or "dish"
-        return f"The requested {label} is unavailable in {city}."
+        return f"The requested {label} is unavailable in {city}. I cannot quote it from the local menus."
     rows = [d for d in rows if by_id[d["restaurant_id"]]["is_open"]]
     if not rows:
         return "All matching restaurants are closed."
@@ -44,7 +44,18 @@ async def explain_empty(db, user, filters):
     budget = _resolve_effective_budget(user.get("default_budget"), None, cap)
     if filters.get("max_total") is not None:
         budget = min(budget, filters["max_total"]) if budget is not None else filters["max_total"]
-    reasons = set()
+    checks = [
+        ("restaurant rating", lambda d: by_id[d["restaurant_id"]]["rating"] >= (filters.get("min_rating") or 0)),
+        ("item price", lambda d: (filters.get("min_price") or 0) <= d["price"]
+         <= (filters["max_price"] if filters.get("max_price") is not None else float("inf"))),
+        ("spice level", lambda d: (filters.get("min_spice") or 0) <= d["spice_level"]
+         <= (filters["max_spice"] if filters.get("max_spice") is not None else 5)),
+    ]
+    for label, matches in checks:
+        compatible = [d for d in compatible if matches(d)]
+        if not compatible:
+            return f"No otherwise compatible dish in {city} meets the requested {label}."
+    totals = []
     for d in compatible:
         r = by_id[d["restaurant_id"]]
         distance = haversine_km(*_user_coords(user), r["lat"], r["lng"])
@@ -52,13 +63,14 @@ async def explain_empty(db, user, filters):
                                     settings.delivery_pickup_buffer_minutes)
         price = d["price"]
         subtotal = round(price * filters.get("portions", 1), 2)
-        if budget is not None and round(subtotal + calculate_delivery_fee(distance, subtotal) + calculate_taxes(subtotal), 2) > budget:
-            reasons.add("checkout budget including tax and delivery")
-        if filters.get("max_eta_minutes") and eta > filters["max_eta_minutes"]:
-            reasons.add("delivery time")
-        if not (filters.get("min_spice") or 0) <= d["spice_level"] <= (filters.get("max_spice") or 5):
-            reasons.add("spice level")
-        if (r["rating"] < (filters.get("min_rating") or 0) or price < (filters.get("min_price") or 0)
-                or price > (filters.get("max_price") if filters.get("max_price") is not None else float("inf"))):
-            reasons.add("price or rating")
-    return "No matching option satisfies the " + " and ".join(sorted(reasons) or ["combined filters"]) + "."
+        total = round(subtotal + calculate_delivery_fee(distance, subtotal) + calculate_taxes(subtotal), 2)
+        if not filters.get("max_eta_minutes") or eta <= filters["max_eta_minutes"]:
+            totals.append(total)
+    if not totals:
+        return f"No compatible dish can arrive within {filters['max_eta_minutes']} minutes."
+    if budget is not None and totals and min(totals) > budget:
+        return (f"No matching {filters.get('dish_category') or 'dish'} fits your budget in {city}. "
+                f"The lowest compatible total for {filters.get('portions', 1)} portion(s) "
+                f"is ₹{min(totals):,.2f} with delivery and GST. It exceeds your ₹{budget:,.2f} budget "
+                f"by ₹{min(totals)-budget:,.2f}.")
+    return "I could not verify an available match for all the requested filters."

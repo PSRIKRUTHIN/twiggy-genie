@@ -87,6 +87,26 @@ async def get_conversation(
     return ConversationDetail(**detail)
 
 
+@router.patch("/conversations/{conversation_id}")
+async def rename_chat(conversation_id: str, payload: dict[str, str], user=Depends(get_current_user)):
+    title = payload.get("title", "").strip()
+    if not 1 <= len(title) <= 80:
+        raise HTTPException(422, "Enter a title of 1 to 80 characters.")
+    result = await get_database().conversations.update_one(
+        {"id": conversation_id, "user_id": user["id"]}, {"$set": {"title": title}})
+    if not result.matched_count:
+        raise HTTPException(404, "Conversation not found.")
+    return {"title": title}
+
+
+@router.delete("/conversations/{conversation_id}")
+async def delete_chat(conversation_id: str, user=Depends(get_current_user)):
+    result = await get_database().conversations.delete_one({"id": conversation_id, "user_id": user["id"]})
+    if not result.deleted_count:
+        raise HTTPException(404, "Conversation not found.")
+    return {"deleted": True}
+
+
 @router.post("/voice/transcribe")
 async def transcribe_voice(
     audio: UploadFile = File(...),
@@ -101,14 +121,14 @@ async def transcribe_voice(
             detail="Voice input is unavailable. Please type your request.",
         )
 
-    raw_bytes = await audio.read()
+    raw_bytes = await audio.read(10 * 1024 * 1024 + 1)
     if not raw_bytes:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Empty audio upload.")
     if len(raw_bytes) > 10 * 1024 * 1024:
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Audio file exceeds 10 MB limit.")
 
     filename = audio.filename or "recording.webm"
-    client = AsyncGroq(api_key=settings.groq_api_key, timeout=settings.groq_timeout_seconds)
+    client = AsyncGroq(api_key=settings.groq_api_key, timeout=settings.groq_timeout_seconds, max_retries=0)
     try:
         transcription = await client.audio.transcriptions.create(
             file=(filename, raw_bytes),
@@ -124,3 +144,5 @@ async def transcribe_voice(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Voice transcription unavailable. Please type your request.",
         ) from exc
+    finally:
+        await client.close()

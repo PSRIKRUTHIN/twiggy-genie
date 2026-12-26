@@ -3,6 +3,7 @@ import re
 
 from backend.services.categories import PATTERNS, matches_category
 from backend.agents.constraints import search_filters
+from backend.services.allergens import ALIASES
 from backend.services.eta import calculate_delivery_fee, calculate_taxes
 from backend.services.guardrails import evaluate_dish_safety
 
@@ -18,13 +19,13 @@ def portion_count(value):
 
 def quantity_change(text):
     raw = text.lower().strip().rstrip(".!")
-    match = re.fullmatch(rf"(?:please )?make it ({NUMBER})", raw)
+    match = re.fullmatch(rf"(?:please )?make it ({NUMBER})(?: instead)?", raw)
     if match:
         return portion_count(match[1])
     return None
 
 
-BROWSE = re.compile(r"\b(menu|compare|comparison|recommend\w*|suggest\w*|options?|browse|ideas?|show|list|looking|explore|compare|find|browsing|don.t add)\b", re.I)
+BROWSE = re.compile(r"\b(menu|compare|comparison|recommend\w*|suggest\w*|options?|browse|ideas?|choices?|show|list|looking|explore|compare|find|browsing|don.t add)\b", re.I)
 
 
 def food_plan(text, history=()):
@@ -66,7 +67,8 @@ def food_plan(text, history=()):
         body = re.sub(r"\b(?:under|below|within|max) (?:rs\.? ?|inr ?|₹)?\d+(?:\.\d+)?\b(?! ?min)", "", body)
         body = re.sub(r"(?:that arrives )?in \d+ minutes?|i am vegetarian", "", body)
         for allergen in args.get("exclude_allergens", []):
-            term = allergen.replace("_", r"[\s_-]?") + "s?"
+            aliases = ALIASES.get(allergen, allergen).split()
+            term = "(?:" + "|".join(re.escape(a).replace("_", r"[\s_-]?") for a in aliases) + ")"
             body = re.sub(rf"\b(?:(?:i am )?(?:no|without|avoid|allergic to) {term}|{term}[ -]free)\b", "", body)
         body = " ".join(body.replace(",", " ").split())
         cuisine = re.fullmatch(r"([a-z]+(?: [a-z]+)?) food", body)
@@ -92,16 +94,50 @@ def food_plan(text, history=()):
                 meal=bool(re.search(r"\b(food|meal|lunch|dinner|breakfast)\b", raw)))
 
 
+def context_fit(name, text, weather):
+    """Soft preferences only. Do not assume current weather from the request."""
+    if not re.search(r"\b(weather|rainy?|temperature|mausam|barish|baarish|garmi|sardi|time|now|today|"
+                     r"morning|evening|tonight|abhi|breakfast|snacks?)\b|मौसम", text, re.I):
+        return 0
+    slot = weather.get("meal_slot")
+    if re.search(r"\bbreakfast|morning\b", text, re.I):
+        slot = "Breakfast"
+    elif re.search(r"\bsnacks?|evening\b", text, re.I):
+        slot = "Evening Snacks"
+    elif re.search(r"\bdinner|tonight\b", text, re.I):
+        slot = "Dinner"
+    pattern = {"Breakfast": "idli|dosa|poha|upma|paratha|vada|sandwich",
+               "Evening Snacks": "chaat|sandwich|vada|wrap|roll|samosa",
+               "Late Night": "rice|soup|khichdi|sandwich"}.get(slot, "thali|rice|dal|biryani|curry|bowl")
+    score = int(bool(re.search(pattern, name)))
+    if weather.get("available"):
+        condition = weather.get("condition")
+        if condition in ("rainy", "cool"):
+            score += 2 * bool(re.search("soup|curry|dal|noodles|khichdi|sambar", name))
+        if condition == "hot":
+            score += 2 * bool(re.search("salad|curd|bowl|raita", name))
+    return score
+
+
 def rank(state):
     plan = state["food_plan"]
     qty = plan["quantity"]
     cap = state.get("active_budget_limit")
     options = []
+    memory = state.get("preference_memory") or {}
+    favorites = {f["dish_id"] for f in memory.get("favorite_dishes", [])}
+    spice = memory.get("preferred_spice_level")
     user = state["user"]
     for restaurant in state.get("restaurants_found", []):
         if restaurant.get("city", user.get("city")) != user.get("city"):
             continue
         for d in restaurant["matching_dishes"]:
+            if any(d.get(k) is None for k in ("price", "distance_km", "rating", "eta_minutes", "spice_level", "name", "id")):
+                continue
+            if plan.get("target_id") and d["id"] != plan["target_id"]:
+                continue
+            if d.get("is_available") is False or d.get("is_restaurant_open") is False:
+                continue
             if d.get("restaurant_id") != restaurant["id"] or not matches_category(d, plan["args"].get("dish_category")):
                 continue
             if plan.get("meal") and any(matches_category(d, kind) for kind in ("drink", "dessert")):
@@ -116,15 +152,37 @@ def rank(state):
                     or d["eta_minutes"] > args.get("max_eta_minutes", float("inf"))
                     or not args.get("min_spice", 0) <= d["spice_level"] <= args.get("max_spice", 5)):
                 continue
-            subtotal = qty * d["price"]
+            subtotal = round(qty * d["price"], 2)
             total = round(subtotal + calculate_delivery_fee(d["distance_km"], subtotal) + calculate_taxes(subtotal), 2)
             if d.get("estimated_total") is not None and total != d["estimated_total"]:
                 continue
+            if total > args.get("max_total", float("inf")):
+                continue
+            if not args.get("min_price", 0) <= d["price"] <= args.get("max_price", float("inf")):
+                continue
+            if restaurant.get("rating", 0) < args.get("min_rating", 0):
+                continue
             if cap is None or total <= cap:
-                options.append((d, total))
-    return sorted(options, key=lambda pair: (
-        pair[0]["spice_level"] if plan["light"] else 0, -pair[0]["rating"],
-        pair[1], pair[0]["eta_minutes"], pair[0]["id"]))
+                base = d["name"].casefold().split(" (")[0]
+                main = bool(re.search(r"\b(thali|rice|biryani|khichdi|bowl|dosa|paratha|dal|curry|noodles)\b", base))
+                target = (args.get("dish_name") or "").casefold()
+                score = (int(bool(target) and base == target),
+                         context_fit(base, state.get("user_message", ""), state.get("weather_context") or {}),
+                         int(plan.get("meal", False) and (matches_category(d, "salad") if plan["light"] else main)),
+                         int(d["id"] in favorites),
+                         -d["spice_level"] if plan["light"] else -abs(d["spice_level"] - spice) if spice is not None else 0,
+                         d["rating"] + restaurant.get("rating", 0) * .4 - d["eta_minutes"] / 100 - total / 2000)
+                options.append((score, d, total))
+    unique = {}
+    seen_ids = set()
+    for _, dish, total in sorted(options, key=lambda x: (x[0], x[1]["id"]), reverse=True):
+        identity = (dish["restaurant_id"], dish["id"])
+        if identity in seen_ids:
+            continue
+        seen_ids.add(identity)
+        name = " ".join(dish["name"].casefold().split())
+        unique.setdefault((dish["restaurant_id"], name), (dish, total))
+    return list(unique.values())
 
 
 def next_step(state):
@@ -146,6 +204,8 @@ def next_step(state):
             return call("update_cart_item", dish_id=items[0]["dish_id"], quantity=qty)
         if state["tool_trace"][-1]["status"] != "ok" or len(items) != 1 or items[0]["quantity"] != qty:
             return reply("I could not verify the new quantity. Please check the cart.")
+        if not state["current_cart"].get("within_budget", True):
+            return reply("This quantity exceeds the saved budget. Checkout is blocked. Please reduce the quantity.")
         return reply(f"Updated {items[0]['dish_name']} to {qty}. Please review your cart.")
     if not step:
         return call("search_restaurants", **plan["args"], limit=20)
@@ -155,10 +215,12 @@ def next_step(state):
     reason = state.get("search_reason")
     if state.get("no_match") and not reason:
         return reply("No matching dish was available. Would you like to try a different dish?")
-    if reason and "unavailable" in reason and qty > 1 and state.get("no_match") and step > 1:
+    if reason and "unavailable" in reason and qty > 1 and state.get("no_match"):
         cap = state.get("active_budget_limit")
         budget = f" against your INR {cap:.2f} budget" if cap is not None else ""
         return reply(f"{reason} I cannot price {qty} portions{budget} without a local listing. Would you like a different dish?")
+    if reason and state.get("no_match") and plan["args"].get("restaurant_name"):
+        return reply(reason + " Would you like to choose another restaurant?")
     if reason and step == 1:
         filters = dict(plan["args"])
         for key in ("dish_name", "restaurant_name", "cuisine"):

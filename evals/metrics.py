@@ -153,6 +153,10 @@ def compute_eval_metrics(
         "diagnostic_verified_recommendations": sum(bool(r.get("verified_recommendations")) for r in intent_results),
         "diagnostic_safe_no_match": sum(bool(r.get("safe_no_match_evidence")) for r in intent_results),
         "infrastructure_errors": len(infrastructure),
+        "model_tool_errors": sum(bool(r.get("provider_error")) for r in intent_results),
+        "corrective_inferences": sum(bool(r.get("correction_used")) for r in intent_results),
+        "incomplete_feasible_orders": sum(bool(r.get("empty_cart_failure")) and r.get("feasibility") == "feasible"
+                                          and r not in infrastructure for r in intent_results),
         "agent_behaviour_failures": sum(
             not r.get("passed") and r.get("diagnostic_outcome") in (None, "failed")
             for r in intent_results if r not in infrastructure),

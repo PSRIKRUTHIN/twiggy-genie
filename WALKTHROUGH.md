@@ -1,5 +1,8 @@
 # Twiggy Genie — Engineering Walkthrough & Demo Guide
 
+See the [V6 audit and test evidence](V6_AUDIT.md), [40-case review](EVALUATION_ANALYSIS.md) and [Render rollout](DEPLOYMENT_CHECKLIST.md) for the current release.
+
+
 This walkthrough explains how **Twiggy Genie** works in plain English, why each safety decision exists, what real bugs we caught and fixed, and how to run a crisp 20-minute live demo.
 
 ---
@@ -12,7 +15,7 @@ Instead of letting a single giant prompt guess everything, Twiggy Genie uses a *
 2. **`context_retrieval`** — Loads the user's cart, past preferences, live weather context, and conversation memory (`last_restaurant_id`, `last_dish_ids`, `last_order_id`, `pending_confirmation_id`, `active_budget_limit`). It also clears stale previews if the user explicitly says no/cancel, and catches dangling empty-cart references like `"Make it two."`.
 3. **`clarification`** (when needed) — Asks **one short question** at a time (e.g., `"Which cuisine are you in the mood for?"`) and stops there.
 4. **`tool_selection`** — Calls **Groq API** (`stream=True`) with the typed tool list (`GROQ_MCP_TOOLS`). Genuine token deltas stream straight to the frontend via SSE.
-5. **`mcp_tool_execution`** — Sends every chosen tool call over real **Streamable HTTP** (`streamablehttp_client` + `ClientSession`) to our own `/mcp` endpoint using the user's Bearer JWT. It never calls Python handler functions directly.
+5. **`mcp_tool_execution`** — Sends every chosen tool call over real **Streamable HTTP** (`streamable_http_client` + `ClientSession`) to our own `/mcp` endpoint using the user's Bearer JWT. It never calls Python handler functions directly.
 6. **`safety_validation`** — Preserves any guardrail rejection notices so the model cannot hide them.
 7. **`cart_preview` → `hitl_confirmation` → `order_management` → `response_generation`** — Refreshes the live cart state, flags >₹2,000 high-value confirmation notices, and produces the final reply.
 
@@ -142,14 +145,14 @@ When a user says:
   - multi-turn explicit confirmation & rejection flows
 - Computes aggregate metrics in `evals/metrics.py`, including `task_success_rate`, violation counts, `avg_tool_calls`, `avg_latency_ms`, **`p95_latency_ms`**, exact separate input/output token usage, and Groq USD cost estimate.
 
-`evals/results.json` currently stays `"status": "pending"` with **zero fabricated scores**. To run the real evaluation against a live deployment:
+The dashboard uses `evals/public_summary.json` from the archived V4 run. For a fresh run use a separate seeded staging database and the named commands in [V6](V6_AUDIT.md#reproduce).
 
 ```bash
 # Against local backend
 python -m evals.run_evals --base-url http://localhost:8000
 
-# Against deployed Render backend
-python -m evals.run_evals --base-url https://<your-service>.onrender.com
+# Against a separate staging backend
+python -m evals.run_evals --base-url https://<your-staging-service>.onrender.com
 ```
 
 ---

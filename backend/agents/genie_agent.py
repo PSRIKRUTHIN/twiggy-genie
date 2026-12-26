@@ -57,6 +57,7 @@ async def run_genie_turn(
         "trusted_ui_action": trusted_ui_action,
         "high_value_confirmation_token": high_value_confirmation_token,
         "budget_override": budget_override,
+        "displayed": conv.get("displayed", {}),
         "history_messages": conv.get("messages", []),
         "last_restaurant_id": conv.get("last_restaurant_id"),
         "last_dish_ids": conv.get("last_dish_ids", []),
@@ -95,6 +96,7 @@ async def run_genie_turn(
         user_message=message,
         assistant_reply=reply,
         tool_trace=trace,
+        displayed=final_state.get("displayed"),
         last_restaurant_id=final_state.get("last_restaurant_id"),
         last_dish_ids=final_state.get("last_dish_ids"),
         last_order_id=final_state.get("last_order_id"),
@@ -188,6 +190,8 @@ async def stream_genie_turn(
             task.cancel()
 
     reply = result.get("reply", "")
+    if result.get("restaurants"):
+        yield _sse_event("restaurants", {"restaurants": result["restaurants"]})
     # Tool events stream immediately. Release only the checked final reply, never an intermediate proposal.
     if reply and not result.get("streamed_reply_tokens"):
         yield _sse_event("token", {"text": reply})

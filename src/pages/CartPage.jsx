@@ -204,6 +204,17 @@ export function CartPage({ onNavigate, onTrackOrder }) {
                 </div>
               </div>
 
+              {cart.budget_limit != null && <div className="mt-4 text-sm">
+                <progress aria-label="Budget used" className="w-full accent-orange-600" max={cart.budget_limit} value={Math.min(cart.total,cart.budget_limit)}/>
+                <p>{cart.within_budget?'Remaining':'Reduce your cart by'} {inr(Math.abs(cart.budget_limit-cart.total))}</p>
+              </div>}
+              {cart.requires_high_value_confirm && <p>Orders above ₹2,000 need a second confirmation.</p>}
+              <button disabled={busy} className="mt-3 text-red-700 dark:text-red-300" onClick={async()=>{
+                if(!window.confirm('Remove every item from your cart?'))return;
+                setBusy(true);
+                try {setCart(await api.clearCart(token));setPreview(null);}
+                catch(e){notify(e.message,'error');}finally{setBusy(false);}
+              }}>Clear cart</button>
               {!preview && (
                 <button
                   disabled={busy}

@@ -6,8 +6,8 @@ export function ToastContainer() {
   if (toasts.length === 0) return null;
 
   return (
-    <div className="fixed right-4 bottom-4 z-50 flex w-[min(360px,calc(100vw-2rem))] flex-col gap-2">
-      {toasts.map((toast) => {
+    <div className="pointer-events-none fixed right-4 top-20 z-50 flex w-[min(360px,calc(100vw-2rem))] flex-col gap-2">
+      {toasts.slice(-2).map((toast) => {
         const Icon =
           toast.tone === 'success'
             ? CheckCircle2
@@ -42,7 +42,7 @@ export function ToastContainer() {
             <button
               onClick={() => dismiss(toast.id)}
               aria-label="Dismiss notification"
-              className="text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
+              className="pointer-events-auto text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
             >
               <X className="h-4 w-4" />
             </button>

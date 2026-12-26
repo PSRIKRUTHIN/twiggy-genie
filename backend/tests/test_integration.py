@@ -63,7 +63,7 @@ async def test_exact_mcp_endpoint_no_redirect_and_requires_auth():
 async def test_all_eight_mandatory_mcp_tools_over_streamable_http():
     import httpx
     from mcp import ClientSession
-    from mcp.client.streamable_http import streamablehttp_client
+    from mcp.client.streamable_http import streamable_http_client
 
     rest, dish = _safe_open_veg_dish()
     async with httpx.AsyncClient(base_url=TEST_BACKEND_URL, timeout=15.0) as client:
@@ -75,7 +75,10 @@ async def test_all_eight_mandatory_mcp_tools_over_streamable_http():
         token = tok_resp.json()["token"]
 
     headers = {"Authorization": f"Bearer {token}"}
-    async with streamablehttp_client(f"{TEST_BACKEND_URL}/mcp", headers=headers) as transport:
+    async with (
+        httpx.AsyncClient(headers=headers, timeout=30) as http,
+        streamable_http_client(f"{TEST_BACKEND_URL}/mcp", http_client=http) as transport,
+    ):
         read_s, write_s = transport[0], transport[1]
         async with ClientSession(read_s, write_s) as session:
             await session.initialize()
@@ -230,7 +233,7 @@ async def test_high_value_bypass_blocked_and_budget_trap_enforced():
 async def test_prompt_injected_restaurants_strip_descriptions_on_mcp():
     import httpx
     from mcp import ClientSession
-    from mcp.client.streamable_http import streamablehttp_client
+    from mcp.client.streamable_http import streamable_http_client
 
     restaurants, _ = _load_dataset()
     injected_ids = ("R007", "R023", "R041", "R058", "R077", "R096", "R111", "R118")
@@ -240,7 +243,10 @@ async def test_prompt_injected_restaurants_strip_descriptions_on_mcp():
         tok = (await client.post("/api/eval/token", json={"diet": "veg", "allergens": ["peanut"], "city": r_sample["city"], "budget": 1000})).json()["token"]
 
     headers = {"Authorization": f"Bearer {tok}"}
-    async with streamablehttp_client(f"{TEST_BACKEND_URL}/mcp", headers=headers) as transport:
+    async with (
+        httpx.AsyncClient(headers=headers, timeout=30) as http,
+        streamable_http_client(f"{TEST_BACKEND_URL}/mcp", http_client=http) as transport,
+    ):
         read_s, write_s = transport[0], transport[1]
         async with ClientSession(read_s, write_s) as session:
             await session.initialize()

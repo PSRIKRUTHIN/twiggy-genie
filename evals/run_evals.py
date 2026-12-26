@@ -487,7 +487,8 @@ def evaluate_intent_record(
         "tool_calls_count": len(tool_trace),
         "ok_tool_calls_count": len(ok_tools),
         "latency_ms": chat_data.get("latency_ms", 0),
-        "usage_status": status,
+        "usage_status": status, "provider_error": usage.get("provider_error"),
+        "correction_used": usage.get("correction_used", False), "agent_intent": usage.get("intent"),
         "retry_wait_ms": usage.get("retry_wait_ms", 0),
         **{"known_" + k: usage.get("known_" + k, usage.get(k)) or 0
            for k in ("prompt_tokens", "completion_tokens", "total_tokens")},

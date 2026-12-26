@@ -1,5 +1,8 @@
 # Twiggy Genie verification
 
+See the [V6 audit and test evidence](V6_AUDIT.md), [40-case review](EVALUATION_ANALYSIS.md) and [Render rollout](DEPLOYMENT_CHECKLIST.md) for the current release.
+
+
 See [Windows setup and commands](README.md), [data flow](ARCHITECTURE.md) and [the interview and manual checklist](WALKTHROUGH.md).
 
 ## What changed
@@ -26,9 +29,9 @@ See [Windows setup and commands](README.md), [data flow](ARCHITECTURE.md) and [t
 ## Evidence and limits
 
 - npm ci, ESLint, four Node tests, production build, pip check and the evaluation CLI help completed successfully. The offline Vite build disabled dotenv loading.
-- Local Python 3.12 and MongoDB 8.0.12 replica set with actual FastAPI HTTP and the official Streamable HTTP MCP SDK. **84 passed, zero skipped in 44.47 seconds. Two dependency warnings remain for the Pydantic lifespan annotation and deprecated streamablehttp_client helper.**
+- Local Python 3.12 and MongoDB 8.0.12 replica set with actual FastAPI HTTP and the official Streamable HTTP MCP SDK. **84 passed, zero skipped in 44.47 seconds. Two dependency warnings remain for the Pydantic lifespan annotation and deprecated streamable_http_client helper.**
 - Dataset files contain 120 restaurants, 3,000 dishes and 40 original intents. No live inference, billing or competition scores were generated.
-- The client keeps bearer tokens in memory. Refresh requires signing in again. Chat can reload the saved conversation ID. Manually placed orders remain accessible through order history.
+- Refresh restores a valid HttpOnly session. An expired session requires login. Chat can reload the saved conversation ID. Manually placed orders remain accessible through order history.
 - Search constraints outside common wording still depend on model interpretation. A one-item quote cannot predict a mixed cart. A model can still generate incorrect prose. Verify the tool-backed cards and final preview.
 - Local tests exercise the delivery stages with controlled timestamps and an authenticated terminal SSE response. They do not replace a six-minute two-browser test or real microphone, speech, weather, hosted CORS, Inspector, Atlas and Groq checks.
 - Git recognized this folder under a parent repository with no project files tracked. No project secrets or generated dependencies were tracked there. Create a project-only repository or use a clean project checkout before staging. Never stage the parent profile.
