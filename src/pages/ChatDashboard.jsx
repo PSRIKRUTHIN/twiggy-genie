@@ -31,23 +31,93 @@ const SUGGESTED_PROMPTS = [
   'Order my usual dinner',
 ];
 
+
 function WeatherSummary({ weather }) {
+  const [now, setNow] = useState(() => new Date());
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNow(new Date());
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, []);
+
   if (!weather?.meal_slot) return null;
+
+  const currentTime = now.toLocaleTimeString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+
+  const providers = {
+    'Open-Meteo': 'https://open-meteo.com/',
+    'WeatherAPI': 'https://www.weatherapi.com/',
+  };
+
+  const source = weather.source;
+  const sourceUrl = providers[source];
+
+  const observedTime = weather.observed_at?.slice(11, 16);
+
   return (
-    <p className="mt-2 flex items-start gap-1.5 text-xs text-stone-600 dark:text-stone-300">
+    <div className="mt-2 flex items-start gap-1.5 text-xs text-stone-600 dark:text-stone-300">
+
       <CloudSun className="mt-0.5 h-3.5 w-3.5 shrink-0 text-orange-500" />
-      <span>
-        {weather.city} · {weather.meal_slot} (IST)
-        {weather.available && Number.isFinite(weather.temperature_c) && weather.sky && (
+
+      <div className="space-y-1">
+
+        <p className="font-medium">
+          {weather.city} · {weather.meal_slot}
+        </p>
+
+        <p>
+          Current time: {currentTime} IST
+        </p>
+
+        {weather.available &&
+        Number.isFinite(weather.temperature_c) &&
+        weather.sky ? (
           <>
-            <br />{weather.sky} · {weather.temperature_c}°C · {weather.observed_at?.slice(11,16)} IST
-            <br /><a className="underline" href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a>
+            <p className="font-medium">
+              {weather.sky} · {weather.temperature_c}°C
+            </p>
+
+            {observedTime && (
+              <p>
+                Weather observed: {observedTime} IST
+              </p>
+            )}
+
+            <p>
+              Source:{' '}
+              {sourceUrl ? (
+                <a
+                  className="underline"
+                  href={sourceUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {source}
+                </a>
+              ) : (
+                source || 'Not specified'
+              )}
+            </p>
           </>
+        ) : (
+          <p className="text-amber-600 dark:text-amber-400">
+            Live weather temporarily unavailable.
+          </p>
         )}
-      </span>
-    </p>
+
+      </div>
+    </div>
   );
 }
+
 
 export function ChatDashboard({ onNavigate, onSelectRestaurant, onTrackOrder }) {
   const { token, user, cart, setCart, refreshCart } = useAuth();
