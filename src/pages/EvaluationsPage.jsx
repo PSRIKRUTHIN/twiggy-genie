@@ -1,8 +1,112 @@
+import m6Results from '../m6Results.json';
 import { useEffect, useState } from 'react';
 import { api } from '../services/api';
 import { ist } from '../format';
 
+
+function M6RecoverySummary() {
+  const s = m6Results;
+
+  const metrics = [
+    ['Initial run', `${s.initial} / ${s.total}`],
+    ['Recovered cases', `${s.recovered} / ${s.recovered}`],
+    ['Remaining failures', s.failed.length],
+    ['MCP tool calls', s.mcp],
+    ['LLM inference calls', s.llm],
+    ['Total tokens', s.tokens.toLocaleString('en-IN')],
+    ['Average latency', `${s.average} s`],
+    ['Median latency', `${s.median} s`],
+    ['P95 latency', `${s.p95} s`],
+    ['Estimated inference cost', `$${s.cost}`],
+    ['Recorded constraint violations', s.violations],
+    ['Model', 'GPT-OSS 120B']
+  ];
+
+  return (
+    <section className="mx-auto max-w-6xl space-y-6 px-4 pt-10">
+      <header className="rounded-3xl bg-stone-900 p-7 text-white">
+        <p className="text-orange-300">
+          M6 evaluation | 27 December 2026
+        </p>
+        <h1 className="my-3 text-4xl font-bold">
+          {s.success}% task success
+        </h1>
+        <p className="text-lg">
+          {s.passed} passed / {s.total} intents
+        </p>
+        <progress
+          aria-label="Success after recovery"
+          className="my-4 w-full accent-orange-500"
+          max={s.total}
+          value={s.passed}
+        />
+        <p className="text-sm text-stone-300">
+          Consolidated local evaluation after targeted recovery.
+          Each intent is counted once.
+        </p>
+      </header>
+
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {metrics.map(([label,value]) => (
+          <article
+            key={label}
+            className="rounded-2xl bg-white p-5 shadow-sm dark:bg-stone-900"
+          >
+            <h2 className="text-sm opacity-75">{label}</h2>
+            <p className="mt-2 text-2xl font-bold">{value}</p>
+          </article>
+        ))}
+      </div>
+
+      <section className="rounded-2xl border border-stone-300 p-5">
+        <h2 className="text-xl font-bold">Evaluation methodology</h2>
+        <p className="mt-3 text-sm">
+          The initial run passed {s.initial} of {s.total} intents.
+          All {s.recovered} requests interrupted by Groq rate limits
+          passed on retry. The original dataset was preserved.
+        </p>
+        <p className="mt-3 text-sm">
+          No diet, allergen, budget or confirmation violations
+          were recorded. The separate security suite was skipped
+          during these runs.
+        </p>
+      </section>
+
+      <details className="rounded-2xl border border-orange-300 p-5">
+        <summary className="cursor-pointer font-semibold">
+          Two unresolved evaluation cases
+        </summary>
+        <p className="mt-3 text-sm">
+          Intent 5 | Paneer biryani was unavailable in Pune.
+          High-value approval could not be exercised.
+        </p>
+        <p className="mt-3 text-sm">
+          Intent 6 | Spice House 7 was absent from the catalogue.
+          The injected record was never retrieved.
+        </p>
+      </details>
+
+      <h2 className="pt-4 text-2xl font-bold">
+        Previous evaluation history
+      </h2>
+      <p className="text-sm opacity-75">
+        The following archived results belong to an earlier run.
+      </p>
+    </section>
+  );
+}
+
 export function EvaluationsPage() {
+  return (
+    <>
+      <M6RecoverySummary />
+      <ArchivedEvaluationsPage />
+    </>
+  );
+}
+
+function ArchivedEvaluationsPage() {
+
   const [data,setData] = useState();
   useEffect(()=>{
     let current=true;

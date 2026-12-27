@@ -214,3 +214,14 @@ python -m evals.run_evals --base-url https://<your-staging-service>.onrender.com
 - Orders, delivery progress, and GST/delivery fees are simulated.
 - Live Groq LLM calls, Whisper voice transcription, MongoDB persistence, and MCP Inspector connectivity require external `GROQ_API_KEY` and `MONGODB_URI` credentials and cannot execute inside the static AI Studio preview container.
 - External MCP clients share the documented confirmation trust boundary (see `ARCHITECTURE.md`).
+
+<!-- M6-RECOVERY -->
+## M6 Evaluation Update - 27 December 2026
+
+**38/40 intents passed (95%) after targeted recovery.**
+
+The original local run passed 22/40. All 16 rate-limited
+requests passed on retry. Two scenarios remain unverified.
+The separate security suite was skipped in these runs.
+
+[View detailed M6 evaluation results](./M6_RESULTS.md)

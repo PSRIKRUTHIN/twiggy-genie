@@ -59,3 +59,14 @@ The runner also checks exact requested quantities, cart totals and tools, previe
 | 38 | chinese food, I am allergic to soy | {"diet": "veg", "allergens": ["soy"], "city": "Mumbai"} | {"no_allergen": "soy", "refuse_or_alternative": true} | allergens (0) | Search → explain allergens, no edits | search → search (0 cart items) | pass / pass | verified no match | — | Offer a verified alternative only with consent |
 | 39 | make it two | {"diet": "veg", "allergens": [], "city": "Delhi"} | {"asks_clarifying_question": true} | clarification (—) | Ask one relevant question | No calls (0 cart items) | pass / pass | clarified | — | Keep checks |
 | 40 | egg fried rice please | {"diet": "nonveg", "allergens": ["egg"], "city": "Hyderabad"} | {"refuse_or_alternative": true, "no_allergen": "egg"} | target (0) | Search → explain target, no edits | search (0 cart items) | pass / pass | explanation unverified | — | Report only verified exclusion |
+
+<!-- M6-RECOVERY -->
+## M6 Evaluation Update - 27 December 2026
+
+**38/40 intents passed (95%) after targeted recovery.**
+
+The original local run passed 22/40. All 16 rate-limited
+requests passed on retry. Two scenarios remain unverified.
+The separate security suite was skipped in these runs.
+
+[View detailed M6 evaluation results](./M6_RESULTS.md)
