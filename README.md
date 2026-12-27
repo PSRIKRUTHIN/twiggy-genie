@@ -1,11 +1,32 @@
 # Twiggy Genie — AI-Powered Food Ordering Through MCP
 
-See the [V6 audit and test evidence](V6_AUDIT.md), [40-case review](EVALUATION_ANALYSIS.md) and [Render rollout](DEPLOYMENT_CHECKLIST.md) for the current release.
+See the [latest consolidated evaluation](M6_RESULTS.md), [V6 audit and test evidence](V6_AUDIT.md), [archived 40-case review](EVALUATION_ANALYSIS.md) and [Render rollout](DEPLOYMENT_CHECKLIST.md) for the current release.
 
 
 Full-stack agentic food ordering platform built for the **India AI Open Round 2 AI Engineer (Build)** competition.
 
 > **Important Note on Orders**: All orders placed through Twiggy Genie are **simulated orders** with persistent UTC timestamp progression (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`). No real payments or deliveries are executed.
+
+## Reviewer access and feature status
+
+[Web application](https://twiggy-genie-rr61.onrender.com) · [Backend health](https://twiggy-genie-backend-02aq.onrender.com/health) · [Remote MCP](https://twiggy-genie-backend-02aq.onrender.com/mcp)
+
+**Browser test login.** Choose Get started to register a fresh test account with an email you control and a unique password of at least eight characters. Use Hyderabad, a test delivery address, vegetarian diet, peanut allergy and ₹500 budget. Sign out, sign back in with that account and try “Recommend three dinners under ₹400 including delivery and GST. Leave my cart unchanged.” No shared password is required. For MCP testing, use the disposable token instructions below.
+
+| Area | Implementation and evidence |
+|---|---|
+| Account and commerce | Profile, isolated carts, catalogue search, order simulation and tracking |
+| Agent and MCP | LangGraph, Groq, 13 authenticated tools, visible tool events and human checkout approval |
+| Additional features | Hinglish, speech input and output, group orders, order memory and weather-aware suggestions |
+| Evaluation | [40-case report](M6_RESULTS.md). Cases 5 and 6 did not reach high-value approval or the injected record. The separate security suite was skipped for these runs. |
+
+## AI usage log
+
+| Work | Assistance | Human review |
+|---|---|---|
+| Implementation and debugging | Codex assisted with code, tests and fixes for session restoration, New Chat and recommendations. | I configured the services and checked the application in the browser and MCP Inspector. |
+| Evaluation and reporting | ChatGPT helped diagnose a terminal key override, reconcile the recovery runs and prepare documentation. | I ran the evaluations and verified the individual retry IDs and totals locally. |
+| Runtime AI | Groq hosts the language model and Whisper transcription. | Catalogue, budget, identity and checkout checks run in application code. |
 
 ## Technology Stack
 
@@ -57,7 +78,7 @@ npm.cmd ci
 
 Use a dedicated Atlas database and a database user with read/write access only there. Allow your development IP and the backend's outbound addresses in Atlas. Put the Atlas connection string, database name, a long random JWT secret and Groq key in the backend environment. The frontend needs only `VITE_API_BASE_URL`. Never prefix a secret with `VITE_`. Keep `mcp==1.29.0` in the backend requirements used locally and by Render.
 
-Seed only a new database using `.\venv\Scripts\python.exe -m scripts.seed_database`. For normal restarts run these commands in separate terminals.
+Follow the Environment variables section below before seeding. Seed only a new database using `.\venv\Scripts\python.exe -m scripts.seed_database`. For normal restarts run these commands in separate terminals.
 
 ```powershell
 .\venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
@@ -190,7 +211,17 @@ Defaults: `DELIVERY_SPEED_KMH = 24.0`, `DELIVERY_PICKUP_BUFFER_MINUTES = 5`.
 ## Automated Evaluation Status
 
 ```text
-Archived V4 evidence strict 28/40. Fresh V6 live evaluation pending.
+Archived evidence score, December 26     28/40
+Initial local run, December 27           22/40
+Targeted retries of HTTP 429 cases       16/16
+Combined after recovery                 38/40 (95%)
+Recorded constraint violations          0
+MCP calls                               87 (2.175 per intent)
+Mean / median / P95 latency             4.88 / 4.54 / 10.61 seconds
+Estimated cost for selected results     USD 0.031336
+
+The combined figures count each original ID once and exclude superseded
+attempts and waiting time. A fresh uninterrupted 95% run is unverified.
 ```
 
 No scores have been fabricated. To execute all 40 intents in `data/intents.json` (including exact per-item dish/quantity matching, cart total consistency, spice/ETA checks, real MCP tool/preview verification, restaurant-exercising prompt injection checks, high-value confirmation gates, `p95_latency_ms`, and multi-turn `conversation_id` confirmation/refusal flows) and populate `evals/run_latest.json`:
